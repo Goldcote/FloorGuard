@@ -310,13 +310,28 @@ contract VaultTest is Base {
 
     function test_requestUnlockRound_retiresThePreviousWord() public {
         vm.warp(_acquiredAt(vaultId) + 90 days);
-        _drawUnlockRound(_seedPicking(vaultId, 50));
+        vault.requestUnlockRound();
+        skip(6 hours); // the word takes its time, so it outlives the day of its request
+        randomness.fulfill(randomness.lastRequestId(), _seedPicking(vaultId, 50));
+        skip(18 hours);
         assertTrue(vault.isPicked(vaultId));
-        skip(1 days - 1); // the word would live one more second
-        vm.warp(block.timestamp); // same moment
-        skip(1); // a day after the last request
         vault.requestUnlockRound();
         assertFalse(vault.isPicked(vaultId));
+    }
+
+    function test_medianFloorAt_leavesOutLaterSamples() public {
+        _sampleFloor(50 ether, 15);
+        uint256 then_ = block.timestamp;
+        skip(1 days);
+        _sampleFloor(5 ether, 15);
+        (bool usable, uint256 median) = vault.medianFloor(address(nft));
+        assertTrue(usable);
+        assertEq(median, 5 ether); // the lower of the two in the middle
+        (usable, median) = vault.medianFloorAt(address(nft), then_);
+        assertTrue(usable);
+        assertEq(median, 50 ether); // what it was before the floor fell
+        (usable,) = vault.medianFloorAt(address(nft), then_ - 1 days);
+        assertFalse(usable); // and a day before that there were too few
     }
 
     function test_governanceUnlock_resetsTheUnlockMultiple() public {
