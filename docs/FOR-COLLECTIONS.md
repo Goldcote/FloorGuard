@@ -30,16 +30,16 @@ may ever auction one of your NFTs.
 
 ## Does your contract work with it?
 
-A floor bid buys single NFTs (ERC-721). Some contracts restrict who may move their tokens. So each of the 93 collections
+A floor bid buys single NFTs (ERC-721). Some contracts restrict who may move their tokens. So each of the 121 collections
 in our [royalty data](../research/royalties/README.md) was taken through a whole purchase, with its real contract and a
 real token, on a copy of Ethereum:
 
-| Of 93 | What holders do | What you do |
+| Of 121 | What holders do | What you do |
 |---|---|---|
-| 43 | Approve and sell, as on any marketplace | Nothing |
-| 25 | Send the NFT to the bid, and are paid in the same transaction | Nothing |
-| 22 | The same, after your step | Add two addresses to the list your contract already keeps |
-| 3 | It does not work | |
+| 58 | Approve and sell, as on any marketplace | Nothing |
+| 34 | Send the NFT to the bid, and are paid in the same transaction | Nothing |
+| 27 | The same, after your step | Add two addresses to the list your contract already keeps |
+| 2 | Nobody can move an NFT at the moment: the project has stopped all transfers | |
 
 ### If your contract keeps a list
 
@@ -51,7 +51,7 @@ have to be on its list are FloorGuard's `BuybackEngine` and `Vault`. With Limit 
 2. `addAccountsToList(id, 1, [engine, vault])` adds the two. The `1` stands for the allow-list.
 3. `applyListToCollection(collection, id)` makes your collection use it.
 
-Everything that was allowed before stays allowed. This is what the test does with each of the 22, and it was enough.
+Everything that was allowed before stays allowed. This is what the test does with each of the 27, and it was enough.
 
 ## What it buys
 
@@ -68,8 +68,8 @@ It buys the cheapest ones, whichever holder sells first. You cannot choose which
 
 ## If you already buy your floor by hand
 
-You are in good company. In the 90 days we counted, 24 of the 93 projects bought back NFTs of their own collection, for
-46 ETH ([how that was counted](../research/royalties/README.md#what-is-counted)). This is what changes with a pledge:
+You are in good company. In the 90 days we counted, 28 of the 121 projects bought back NFTs of their own collection, for
+56 ETH ([how that was counted](../research/royalties/README.md#what-is-counted)). This is what changes with a pledge:
 
 | | By hand | With a pledge |
 |---|---|---|

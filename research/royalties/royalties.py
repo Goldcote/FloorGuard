@@ -39,11 +39,13 @@ OPENSEA_FEES = {
 
 # Contracts that hold the work of many artists, and one that calls itself a test: no floor to speak of.
 LEFT_OUT = {
-    "0x059edd72cd353df5106d2b9cc5ab83a52287ac3a",  # Art Blocks
     "0xfbeef911dc5821886e1dda71586d90ed28174b7d",  # KnownOrigin
     "0xdfde78d2baec499fe18f2be74b6c287eed9511d7",  # BrainDrops
+    "0xc143bbfcdbdbed6d454803804752a064a622c1f3",  # Async Blueprints
+    "0x0000000222d40f1ae80791fdc42fa6eb5da6f80b",  # glitch Gallery
     "0xd3d9ddd0cf0a5f0bfb8f7fceae075df687eaebab",  # TEST NFT
 }
+LEFT_OUT_NAMES = ("Art Blocks",)  # all its contracts, whatever follows in the name
 
 # Where a contract's own name is not how people write it.
 CALLED = {
@@ -221,9 +223,9 @@ def read_sales(path):
             if key not in best or rank > best[key][0]:
                 fees = [(to.lower(), int(amount)) for to, amount in paid if to.lower() not in (seller, buyer)]
                 best[key] = (rank, block, seller, buyer, int(total) / 1e18, fees)
-    for (_, collection, _), (_, block, seller, buyer, price, fees) in best.items():
+    for (_, collection, token), (_, block, seller, buyer, price, fees) in best.items():
         if seller != buyer:  # not sold to the seller's own address
-            yield collection, block, seller, buyer, price, fees
+            yield collection, token, block, seller, buyer, price, fees
 
 
 def marketplaces(per_collection, names):
@@ -246,13 +248,12 @@ def marketplaces(per_collection, names):
 def bought_back(data, owner):
     """How many of its own NFTs a project bought on the market, and for how much. Its own wallets are the
     address that got the most of the royalties and the contract's owner. If they sold as many as they
-    bought, or more, they were trading: that counts as none."""
+    bought, or more, they were trading: that counts as none. An NFT they bought twice is one NFT."""
     own = {wallet for wallet in [*data["recipients"][:1], owner] if wallet}
-    bought = [data["bought"][wallet] for wallet in own if wallet in data["bought"]]
-    tokens = sum(times for times, _ in bought)
-    if tokens <= sum(data["sold"][wallet] for wallet in own):
+    bought = [purchase for wallet in own for purchase in data["bought"].get(wallet, [])]
+    if len(bought) <= sum(data["sold"][wallet] for wallet in own):
         return 0, 0.0
-    return tokens, sum(eth for _, eth in bought)
+    return len({token for token, _ in bought}), sum(eth for _, eth in bought)
 
 
 def quantile(values, share):
@@ -278,14 +279,15 @@ def count(path, names):
     seconds_per_block = (meta["ts_head"] - meta["ts_start"]) / (meta["head"] - meta["start"])
     weeks = -(-(meta["ts_head"] - meta["ts_start"]) // WEEK)
     out = {}
-    for collection, block, seller, buyer, price, fees in read_sales(path):
+    for collection, token, block, seller, buyer, price, fees in read_sales(path):
         data = out.setdefault(
             collection,
             {
                 "sales": 0,
                 "volume": 0.0,
+                "tokens": set(),
                 "paid": collections.defaultdict(lambda: [0, 0.0]),
-                "bought": collections.defaultdict(lambda: [0, 0.0]),
+                "bought": collections.defaultdict(list),
                 "sold": collections.Counter(),
                 "prices": [[] for _ in range(weeks)],
                 "fees": [[] for _ in range(weeks)],
@@ -296,8 +298,8 @@ def count(path, names):
         week = weeks - 1 - min(weeks - 1, int(ago // WEEK))
         data["sales"] += 1
         data["volume"] += price
-        data["bought"][buyer][0] += 1
-        data["bought"][buyer][1] += price
+        data["tokens"].add(token)
+        data["bought"][buyer].append((token, price))
         data["sold"][seller] += 1
         data["prices"][week].append(price)
         fees = [(to, amount / 1e18) for to, amount in fees if to not in OPENSEA_FEES]
@@ -430,7 +432,9 @@ def build(args):
     for address, data in counted.items():
         info = names.get(address, {})
         name = readable(info.get("name", ""))
-        if data["sales"] < 30 or not name or not data["floors"][-1] or address in LEFT_OUT:
+        if data["sales"] < 30 or not name or not data["floors"][-1]:
+            continue
+        if address in LEFT_OUT or name.startswith(LEFT_OUT_NAMES):
             continue
         floor = statistics.median(f for f in data["floors"] if f)
         if floor < args.floor:
@@ -439,9 +443,11 @@ def build(args):
         if len([to for to in data["recipients"] if data["paid"][to][0] >= 3]) > 3:
             shared.append(name)
             continue
-        supply = info.get("supply")
-        # turned over more than three times in 90 days: traded for something else than the NFTs
-        if not supply or data["sales"] > 3 * supply:
+        # Turned over more than three times in 90 days: traded for something else than the NFTs. Where a
+        # contract does not say how many tokens exist, those that were sold stand in for them. There are
+        # never more of those, so that test can only be stricter.
+        supply = info.get("supply") or 0
+        if data["sales"] > 3 * (supply or len(data["tokens"])):
             continue
         rows.append(
             {
@@ -461,11 +467,10 @@ def build(args):
             }
         )
     print(f"left out as shared by several artists: {', '.join(shared)}")
-    earning = [r for r in rows if r["creator_eth"] >= args.least]
-    # the busiest too, where some sales paid the creator: they show how little that can be
-    busiest = [r for r in sorted(rows, key=lambda r: -r["volume_eth"])[: args.busiest] if r["creator_eth"] > 0]
-    chosen = {r["address"]: r for r in earning + busiest}
-    chosen = sorted(chosen.values(), key=lambda r: (-r["creator_eth"], -r["volume_eth"]))
+    # Those whose creators earned something, and the busy ones that show how little it can be. Where not even
+    # one sale in a hundred paid, the project most likely asks for no royalty, and nothing is missing.
+    chosen = [r for r in rows if r["creator_eth"] >= args.least or (r["volume_eth"] >= args.busy and r["sales_that_paid_creator"] >= 0.01)]
+    chosen.sort(key=lambda r: (-r["creator_eth"], -r["volume_eth"]))
 
     back = {r["name"]: bought_back(counted[r["address"]], names[r["address"]].get("owner", "").lower()) for r in chosen}
     back = {name: own for name, own in sorted(back.items(), key=lambda x: -x[1][1]) if own[0]}
@@ -533,7 +538,7 @@ def main():
     p.add_argument("--compat", help="compatibility.csv: address,works")
     p.add_argument("--least", type=float, default=0.25, help="ETH paid to creators to be listed")
     p.add_argument("--floor", type=float, default=0.005, help="smallest floor in ETH to be listed")
-    p.add_argument("--busiest", type=int, default=40, help="also list this many by volume")
+    p.add_argument("--busy", type=float, default=50, help="ETH traded to be listed with less than that")
     p.set_defaults(run=build)
     args = parser.parse_args()
     args.run(args)

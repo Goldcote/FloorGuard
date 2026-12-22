@@ -71,12 +71,15 @@ their own NFTs at each week's floor:
 | Good Vibes Club | 12.60 ETH | 77 of 6,969 | Yes |
 | Blokyz | 12.50 ETH | 238 of 9,996 | After one step by the project |
 
-Some projects already spend them on their floor, by hand: in those 90 days 24 of the 93 we looked at bought back NFTs
-of their own collection, for 46 ETH. A pledge turns that into a rule that holders can check and rely on.
+Who is paid is nearly all or nothing. Of the 121 collections we list, 78 were paid on more than 80% of their sales and
+36 on 20% or fewer. Not one of those 36 has a contract that keeps unapproved marketplaces out; 59 of the 78 do
+([the royalty report](https://goldcote.github.io/FloorGuard/#/royalties)).
 
-These are past sales, not a forecast, and none of these collections is connected with FloorGuard. The demo has
-93 collections to look up. How it was counted, and how each contract was tried on a copy of Ethereum:
-[research/royalties](research/royalties/README.md).
+Some projects already spend their royalties on their floor, by hand: in those 90 days 28 of the 121 bought back NFTs of
+their own collection, for 56 ETH. A pledge turns that into a rule that holders can check and rely on.
+
+These are past sales, not a forecast, and none of these collections is connected with FloorGuard. How it was counted,
+and how each contract was tried on a copy of Ethereum: [research/royalties](research/royalties/README.md).
 
 ## Where it stands
 

@@ -20,6 +20,7 @@ const WORKS: Record<Works, { tone: "good" | "warn" | "bad" | "muted"; label: str
     label: "Works after one step by the project",
     text: "This contract only lets approved addresses handle its tokens. The project adds FloorGuard's two addresses to the list it already keeps, and holders can sell. Tried both ways on a copy of Ethereum.",
   },
+  locked: { tone: "bad", label: "Does not work today", text: "None of these NFTs can change hands at the moment: their project has stopped all transfers." },
   no: { tone: "bad", label: "Does not work today", text: "This contract does not let its tokens reach the bid, even with FloorGuard on the project's list." },
   "": { tone: "muted", label: "Not tried yet", text: "Whether this contract lets its tokens reach a floor bid has not been tried." },
 };

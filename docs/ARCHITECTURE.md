@@ -276,10 +276,10 @@ moment, and never all at once.
   sample from it for seven days after the last one. A bid that buys about three
   tokens a month is enough for a median (`test/CoreRelease.t.sol`). Below that
   a collection's holdings unlock only by governance, or once the Vault reads
-  another oracle. Of the 93 collections in
-  [research/royalties](../research/royalties/README.md), 54 would have been
+  another oracle. Of the 121 collections in
+  [research/royalties](../research/royalties/README.md), 68 would have been
   above that line in the last 90 days with half of their royalties pledged, and
-  64 with all of them.
+  80 with all of them.
 - **A required floor that falls with age.** A picked holding unlocks only if
   that median is at least `requiredFloorBps(age)` of its purchase price: 130% at
   90 days, falling in a straight line to 100% at a year. A holding bought near a

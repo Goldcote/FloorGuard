@@ -90,11 +90,11 @@ OpenSea remains, and has other plans for its revenue. In 2023 it answered Blur w
 
 The market is small. In the week to 19 December 2026 people bought NFTs for about \$24 million on all networks, \$10.5 million of it on Ethereum, according to CryptoSlam ([BigGo Finance](https://finance.biggo.com/news/e5c1ade0-2587-4153-8ad6-65e46f665b38)). But royalties are still being paid in it. We counted the sales on Seaport, the exchange behind OpenSea, in the 90 days to 22 December: 853,325 sales for 39,718 ETH, in 8,807 collections. The creators of 4,068 were paid **460 ETH**.
 
-That money is unevenly spread. The old blue chips earn little from trading: creators were paid on 4% of the sales of Pudgy Penguins, on 7% of those of Bored Apes and on 3% of those of Azuki. A class of newer collections is paid on almost every sale, because their contracts only trade where royalties are honoured. Of the 93 collections we looked at one by one, 60 were paid on more than 80% of their sales. Those are the collections this paper is about. Section 10 says what their royalties would buy, and [research/royalties](../research/royalties/README.md) how it was counted.
+That money is unevenly spread. The old blue chips earn little from trading: creators were paid on 4% of the sales of Pudgy Penguins, on 7% of those of Bored Apes and on 3% of those of Azuki. A class of newer collections is paid on almost every sale, because their contracts only trade where royalties are honoured. It is nearly all or nothing: of the 121 collections we list, 78 were paid on more than 80% of their sales and 36 on 20% or fewer. The 78 are the ones this paper is about. Section 10 says what their royalties would buy, and [research/royalties](../research/royalties/README.md) how it was counted.
 
 ### 2.2 Other answers to the same question
 
-The oldest answer is the team’s own wallet. In those 90 days 24 of the 93 projects bought back NFTs of their own collection, for **46 ETH**. That lasts as long as somebody keeps doing it, the NFTs end up with the team, and holders have only its word. A pledge is the same act, made into a rule.
+The oldest answer is the team’s own wallet. In those 90 days 28 of the 121 projects bought back NFTs of their own collection, for **56 ETH**. That lasts as long as somebody keeps doing it, the NFTs end up with the team, and holders have only its word. A pledge is the same act, made into a rule.
 
 Since September 2025 there has been another kind of machine that buys floors: a token whose trading fee pays for NFTs. PunkStrategy takes 10% of every trade of its token, buys the cheapest CryptoPunk with it, lists it again at a higher price, and spends what the sale brings on buying and burning the token ([Bankless](https://www.bankless.com/read/punkstrategy-buys-cryptopunks)). NFTStrategy did the same for five more collections, with 1% of every trade going to their creators ([Bankless](https://www.bankless.com/read/nftstrategy-extending-punkstrategy)). The two ideas differ in where the money comes from and where it ends up:
 
@@ -411,7 +411,7 @@ The numbers above are assumptions about sales. These are not: what the creators 
 
 *Figure 7. Royalties of 90 days, counted in the collection’s own floor NFTs. Past sales, not a forecast. None of these collections is connected with FloorGuard.*
 
-**Does a floor bid work with them?** Some contracts restrict who may move their tokens. So each of the 93 collections in the [data](../research/royalties/README.md) was taken through a whole purchase on a copy of Ethereum, with its real contract and a real token. 43 work as on any marketplace. In 25 a holder sends the token to the bid and is paid in the same transaction. 22 need one step by the project, which adds two addresses to a list it already keeps. 3 do not work.
+**Does a floor bid work with them?** Some contracts restrict who may move their tokens. So each of the 121 collections in the [data](../research/royalties/README.md) was taken through a whole purchase on a copy of Ethereum, with its real contract and a real token. 58 work as on any marketplace. In 34 a holder sends the token to the bid and is paid in the same transaction. 27 need one step by the project, which adds two addresses to a list it already keeps. The NFTs of the other two cannot change hands at all at the moment: their projects have stopped all transfers.
 
 ### 10.3 What follows
 

@@ -20,9 +20,10 @@ import {ITransferValidator} from "./Mainnet.t.sol";
 ///           send    contracts may not pull tokens, so holders send theirs to the engine instead
 ///           ask     nothing gets in or out until the project puts two FloorGuard addresses on the
 ///                   collection's allow-list, which this test then does and proves enough
-///           no      not even then
+///           locked  no holder can move a token at the moment: the project has stopped all transfers
+///           no      tokens move, but not to FloorGuard, not even after the project's step
 ///
-///         Set BLOCK to pin a block, and TOKEN_ID if the search for a token in an ordinary wallet fails.
+///         Set BLOCK to pin a block, and TOKEN_ID to start the search for a token at another number.
 contract CollectionForkTest is Test {
     ITransferValidator internal constant VALIDATOR =
         ITransferValidator(0x721C008fdff27BF06E7E123956E2Fe03B63342e3);
@@ -59,11 +60,12 @@ contract CollectionForkTest is Test {
     }
 
     function test_worksWithCollection() public {
-        (address holder, uint256 tokenId) = _tokenInAWallet();
-        console2.log(string.concat("COLLECTION|", vm.toString(address(nft)), "|", _verdict(holder, tokenId)));
+        (address holder, uint256 tokenId, bool moves) = _tokenInAWallet();
+        string memory verdict = _verdict(holder, tokenId, moves);
+        console2.log(string.concat("COLLECTION|", vm.toString(address(nft)), "|", verdict));
     }
 
-    function _verdict(address holder, uint256 tokenId) internal returns (string memory) {
+    function _verdict(address holder, uint256 tokenId, bool moves) internal returns (string memory) {
         uint256 start = vm.snapshotState();
         if (_sellByApproval(holder, tokenId) && _leavesTheVault(tokenId)) return "sell";
         vm.revertToState(start);
@@ -72,7 +74,7 @@ contract CollectionForkTest is Test {
         if (_projectAllowsFloorGuard() && _sellBySending(holder, tokenId) && _leavesTheVault(tokenId)) {
             return "ask";
         }
-        return "no";
+        return moves ? "no" : "locked";
     }
 
     function _sellByApproval(address holder, uint256 tokenId) internal returns (bool ok) {
@@ -98,6 +100,13 @@ contract CollectionForkTest is Test {
     ///      Vault added. The validator takes the collection itself for its owner, which saves looking up
     ///      who that is.
     function _projectAllowsFloorGuard() internal returns (bool ok) {
+        (bool says, bytes memory answer) =
+            address(nft).staticcall(abi.encodeWithSignature("getTransferValidator()"));
+        if (says && answer.length == 32 && abi.decode(answer, (address)) != address(VALIDATOR)) {
+            console2.log("its list is kept by another validator, which this test cannot edit:");
+            console2.log(abi.decode(answer, (address)));
+            return false;
+        }
         (, uint48 list,,,,) = VALIDATOR.getCollectionSecurityPolicy(address(nft));
         address[] memory floorGuard = new address[](2);
         floorGuard[0] = address(engine);
@@ -126,14 +135,26 @@ contract CollectionForkTest is Test {
         ok = ok && nft.ownerOf(tokenId) == buyer;
     }
 
-    /// @dev A token held by an ordinary wallet (no code at the address).
-    function _tokenInAWallet() internal view returns (address holder, uint256 tokenId) {
-        tokenId = vm.envOr("TOKEN_ID", uint256(1));
-        for (uint256 last = tokenId + 400; tokenId < last; ++tokenId) {
-            try nft.ownerOf(tokenId) returns (address owner) {
-                if (owner.code.length == 0 && uint160(owner) > 0xffff) return (owner, tokenId);
+    /// @dev A token that an ordinary wallet (no code at the address) holds and can move. An owner may have
+    ///      locked theirs, by staking it for example, which says nothing about the collection. Where none of
+    ///      the first fifty can be moved, the collection is tried with the first.
+    function _tokenInAWallet() internal returns (address holder, uint256 tokenId, bool moves) {
+        uint256 id = vm.envOr("TOKEN_ID", uint256(1));
+        uint256 tried;
+        for (uint256 last = id + 400; id < last && tried < 50; ++id) {
+            try nft.ownerOf(id) returns (address owner) {
+                if (owner.code.length != 0 || uint160(owner) <= 0xffff) continue;
+                if (_canMove(owner, id)) return (owner, id, true);
+                if (tried++ == 0) (holder, tokenId) = (owner, id);
             } catch {}
         }
-        revert("no token found in an ordinary wallet: set TOKEN_ID");
+        require(holder != address(0), "no token found in an ordinary wallet: set TOKEN_ID");
+    }
+
+    function _canMove(address owner, uint256 tokenId) internal returns (bool ok) {
+        uint256 start = vm.snapshotState();
+        vm.prank(owner);
+        (ok,) = address(nft).call(abi.encodeCall(IERC721.transferFrom, (owner, makeAddr("friend"), tokenId)));
+        vm.revertToState(start);
     }
 }

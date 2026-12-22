@@ -15,7 +15,8 @@ const UNVERIFIED = [
 export function Status() {
   const data = useRoyalties();
   const tried = data?.collections.filter((c) => c.works !== "");
-  const count = (...works: string[]) => tried?.filter((c) => works.includes(c.works)).length;
+  const count = (...works: string[]) => tried?.filter((c) => works.includes(c.works)).length ?? 0;
+  const refuse = count("no");
   return (
     <section className="lp-section lp-status" aria-labelledby="status-title">
       <header className="lp-section-head">
@@ -53,8 +54,8 @@ export function Status() {
             </li>
             {tried && (
               <li>
-                <strong>{tried.length} real collections, tried with their real contracts.</strong> {count("sell", "send")} work as they are, {count("ask")} need one step by the project first, and{" "}
-                {count("no")} refuse.
+                <strong>{tried.length} real collections, tried with their real contracts.</strong> {count("sell", "send")} work as they are and {count("ask")} need one step by the project first. The NFTs of{" "}
+                {count("locked")} cannot change hands at all at the moment{refuse > 0 && `, and ${refuse} refuse`}.
               </li>
             )}
             <li>

@@ -114,6 +114,7 @@ const WORKS_TEXT: Record<Works, { tone: "good" | "warn" | "bad" | "muted"; text:
   sell: { tone: "good", text: "Works" },
   send: { tone: "good", text: "Works" },
   ask: { tone: "warn", text: "One step first" },
+  locked: { tone: "bad", text: "Not today" },
   no: { tone: "bad", text: "Not today" },
   "": { tone: "muted", text: "Not tried" },
 };

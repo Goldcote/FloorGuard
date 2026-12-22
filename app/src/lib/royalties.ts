@@ -7,9 +7,9 @@ import { isAddress, type Address } from "viem";
  * How a collection's token behaves with the protocol, tried with the real contract on a copy of Ethereum.
  * "sell": owners can approve the bid or send to it. "send": only sending works, which is all the bid needs.
  * "ask": the project has to add the protocol's two addresses to its list of allowed operators first.
- * "no": the token cannot reach the bid. "": not tried.
+ * "locked": no holder can move a token at the moment. "no": tokens move, but not to the bid. "": not tried.
  */
-export type Works = "sell" | "send" | "ask" | "no" | "";
+export type Works = "sell" | "send" | "ask" | "locked" | "no" | "";
 
 export type RoyaltyCollection = {
   address: Address;
@@ -78,6 +78,31 @@ export function pledgeOver(collection: Pick<RoyaltyCollection, "royalties" | "fl
 export function pledgeFromNumbers(input: { monthlyVolume: number; royaltyPercent: number; payingPercent: number; floor: number }, share: number): { pledged: number; nfts: number } {
   const pledged = input.monthlyVolume * (input.royaltyPercent / 100) * (input.payingPercent / 100) * share;
   return { pledged, nfts: input.floor > 0 ? pledged / input.floor : 0 };
+}
+
+/** ETH paid to a collection's creators over the whole period. */
+export const paidToCreators = (collection: Pick<RoyaltyCollection, "royalties">): number => collection.royalties.reduce((sum, week) => sum + week, 0);
+
+/** How often a collection's sales pay its creators: on a fifth of them or fewer, on more than four fifths, or in between. */
+export type PaidGroup = "rarely" | "sometimes" | "mostly";
+export const paidGroup = (collection: Pick<RoyaltyCollection, "paying">): PaidGroup => (collection.paying > 0.8 ? "mostly" : collection.paying <= 0.2 ? "rarely" : "sometimes");
+
+/** Whether the contract turned one away that its project had not let in, when it was tried (see `Works`). */
+export const isGated = (collection: Pick<RoyaltyCollection, "works">): boolean => collection.works === "send" || collection.works === "ask" || collection.works === "no";
+
+export type PaidSum = { collections: RoyaltyCollection[]; volume: number; paid: number; gated: number };
+
+/** The three groups, each with what was traded, what its creators were paid and how many of its contracts are gated. */
+export function byPaid(collections: readonly RoyaltyCollection[]): Record<PaidGroup, PaidSum> {
+  const groups: Record<PaidGroup, PaidSum> = { rarely: { collections: [], volume: 0, paid: 0, gated: 0 }, sometimes: { collections: [], volume: 0, paid: 0, gated: 0 }, mostly: { collections: [], volume: 0, paid: 0, gated: 0 } };
+  for (const collection of collections) {
+    const group = groups[paidGroup(collection)];
+    group.collections.push(collection);
+    group.volume += collection.volume;
+    group.paid += paidToCreators(collection);
+    group.gated += isGated(collection) ? 1 : 0;
+  }
+  return groups;
 }
 
 /** A name for links: lower case, words joined by hyphens. */

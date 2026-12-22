@@ -154,9 +154,10 @@ Many collections that enforce royalties let only approved contracts move their
 tokens. Holders of most of these can still sell by sending the token to the bid
 themselves. The strictest need one step by the project: adding FloorGuard's two
 addresses (the engine and the vault) to the allow-list it already keeps. A project
-that takes them off later locks its collection's tokens in the Vault until it puts
-them back. Of the 93 collections with royalties that were tried on a copy of Ethereum,
-68 worked as they are, 22 after that step and 3 not at all:
+that takes them off later, or stops all transfers, locks its collection's tokens in
+the Vault until it undoes that. Of the 121 collections with royalties that were tried
+on a copy of Ethereum, 92 worked as they are and 27 after that step. The projects of
+the other two have stopped all transfers since:
 [research/royalties](research/royalties/README.md). Tokens with transfer hooks,
 blocklists or other surprises have been tested only as far as that.
 

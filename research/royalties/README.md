@@ -11,20 +11,22 @@ on sales over 90 days, and how many of the collection's cheapest NFTs that money
 | Collections whose creators got anything | 4,068 |
 | 1 ETH or more | 68 |
 | 10 ETH or more | 12 |
-| Listed projects that bought back NFTs of their own | 24 of 93: 1,211 NFTs for 45.8 ETH |
+| Listed projects that bought back NFTs of their own | 28 of 121: 1,307 NFTs for 55.9 ETH |
 | Period | 22 September to 22 December 2026, Ethereum blocks 26,034,374 to 26,682,374 |
 
-Four things it shows:
+Five things it shows:
 
 - **Most old blue chips no longer earn from trading.** Sales that paid the creator: Pudgy Penguins 4%,
   Bored Ape Yacht Club 7%, Azuki 3%, Milady Maker 4%.
-- **A class of newer collections does**, because their contracts only trade where royalties are paid. Of
-  the 93 collections listed here, 60 were paid on more than 80% of their sales: 192 ETH on 3,727 ETH
-  traded. The 27 that were paid on 20% of their sales or fewer got 26 ETH on 14,721 ETH.
+- **It is nearly all or nothing.** Of the 121 collections listed here, 78 were paid on more than 80% of
+  their sales: 230 ETH on 4,270 ETH traded. The 36 that were paid on 20% of their sales or fewer got
+  28 ETH on 15,366 ETH. Seven are in between.
+- **The paid ones mostly have a contract that says no.** 59 of the 78 turned a contract away that their
+  project had not let in, so they only trade where royalties are honoured. Of the 36 not one did. That is a
+  pattern, not a proof of the cause: 19 are paid without it.
 - **For a mid-sized collection the sums matter.** All of Good Vibes Club's 12.60 ETH was worth 77 of its
   6,969 NFTs at each week's floor, Quirkies' 21.86 ETH 25 of 5,000, Normies' 17.59 ETH about 87 of 6,829.
-
-- **Some projects already buy their own floor, by hand.** In 24 of the 93 a wallet of the project bought more of
+- **Some projects already buy their own floor, by hand.** In 28 of the 121 a wallet of the project bought more of
   the collection on the market than it sold. One of them spent practically all of its royalties that way.
 
 It describes sales that happened. It is not a forecast and not advice, and no collection named here is
@@ -35,7 +37,7 @@ connected with FloorGuard.
 | File | What it is |
 |---|---|
 | `royalties.py` | Reads the sales from Ethereum, counts, writes the tables. Python's standard library only. |
-| `collections.csv` | The 93 collections shown in the app, with royalties and floors week by week. |
+| `collections.csv` | The 121 collections shown in the app, with royalties and floors week by week. |
 | `compatibility.csv` | How each collection's own contract behaves with a floor bid, tried on a copy of Ethereum. |
 
 `collections.csv` is what [`app/src/generated/royalties.json`](../../app/src/generated/royalties.json)
@@ -56,15 +58,20 @@ holds in another form; one run writes both.
   fewer than three sales takes the floor of the week before.
 - **Floor NFTs** are each week's royalties divided by that week's floor, summed over the weeks.
 - **Bought back** is what a project's own wallets bought of its collection: the address that got the most of the
-  royalties, and the contract's owner. If they sold as many as they bought, or more, it counts as none. The
-  program prints the list. For 9 of the collections 204 of these purchases were looked up one by one: in each of
-  them the NFT ended in that wallet.
+  royalties, and the contract's owner. If they sold as many as they bought, or more, it counts as none. An NFT
+  they bought twice is one NFT, and both prices count. The program prints the list. All 1,324 of these purchases
+  were looked up one by one: in each of them the NFT ended in that wallet.
 
-**Listed** are collections whose creators got at least 0.25 ETH, and the 40 busiest by volume whose
-creators got anything at all. Left out: collections with fewer than 30 sales or a floor under 0.005 ETH,
-contracts shared by several artists (Art Blocks and the like, where one floor says nothing), and
-collections whose tokens changed hands more than three times each in the period, which are traded for
-something other than the NFTs.
+**Listed** are collections whose creators got at least 0.25 ETH, and those traded for 50 ETH or more that
+paid them on at least one sale in a hundred. So the list is not the most traded collections: where sales pay
+nothing at all, the project most likely asks for no royalty, and nothing is missing. (In these 90 days the
+largest of that kind were Credits, Argonauts and identity.md.) The 121 make up 51% of everything that was
+traded and 61% of everything that creators were paid.
+
+Left out: collections with fewer than 30 sales or a floor under 0.005 ETH, contracts shared by several
+artists (all of Art Blocks and the like, where one floor says nothing), and collections whose tokens changed
+hands more than three times each in the period, which are traded for something other than the NFTs. Where a
+contract does not say how many tokens exist, those that were sold stand in for them.
 
 ## How far to trust it
 
@@ -79,7 +86,7 @@ something other than the NFTs.
   marketplace that only works with four collections, ends up on the wrong side of the rules above.
 - **Why a wallet bought is not on the chain.** It may have been for the floor, for a giveaway or for a
   collector who also owns the contract. A team that buys from another wallet is missed. Two collections that change
-  hands very often make up half of the NFTs bought back, and 7.5 of the 45.8 ETH.
+  hands very often make up 590 of the 1,307 NFTs bought back, and 7.5 of the 55.9 ETH.
 - **Royalties are not income to a project alone.** Many recipients are splits between several people.
 
 ## Does a floor bid work with the collection?
@@ -89,14 +96,15 @@ listed collection was taken through a whole purchase with its real contract and 
 copy of Ethereum at block 26,682,700: sold into the bid, locked in the vault, released, auctioned, and out
 to a new owner. ([`test/fork/Collection.t.sol`](../../test/fork/Collection.t.sol))
 
-| Result | Of 93 | Meaning |
+| Result | Of 121 | Meaning |
 |---|---|---|
-| `sell` | 43 | An owner approves the bid and sells, as on any marketplace. |
-| `send` | 25 | Contracts may not pull tokens, so the owner sends the token to the bid and is paid in the same transaction. |
-| `ask` | 22 | Nothing gets in or out until the project adds FloorGuard's two addresses to the allow-list it already keeps. The test does that and shows it is enough. |
-| `no` | 3 | Not even then. |
+| `sell` | 58 | An owner approves the bid and sells, as on any marketplace. |
+| `send` | 34 | Contracts may not pull tokens, so the owner sends the token to the bid and is paid in the same transaction. |
+| `ask` | 27 | Nothing gets in or out until the project adds FloorGuard's two addresses to the allow-list it already keeps. The test does that and shows it is enough. |
+| `locked` | 2 | No holder can move a token at the moment: the project has stopped all transfers. |
+| `no` | 0 | Tokens move, but not to FloorGuard, not even after the project's step. |
 
-(`compatibility.csv` holds 98: five that were tried are not listed for one of the reasons above.)
+(`compatibility.csv` holds 126: five that were tried are not listed for one of the reasons above.)
 
 Try any other collection:
 

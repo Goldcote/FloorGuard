@@ -45,12 +45,15 @@ What each of the non-game pages shows:
   scroll-driven, operable diagram of the flywheel on an explainer model with example amounts, what a
   project does and can change, the games as part of the full version, and the project's status as
   `SECURITY.md` and `docs/AUDIT.md` state it.
-- **Floor check** (`#/check`): 93 collections with thirteen weeks of real royalties and floors, a
+- **Floor check** (`#/check`): 121 collections with thirteen weeks of real royalties and floors, a
   slider for the pledged share, how each collection's own contract behaves with a floor bid (with a
   link to the step for those that keep a list, in
   [the guide for collections](../docs/FOR-COLLECTIONS.md)), and a form for a collection that is not
   listed. It reads no chain: the numbers are a file made by
   [`research/royalties`](../research/royalties/README.md). `#/check?c=koda` opens one collection.
+- **Royalty report** (`#/royalties`): who still pays NFT creators. Every listed collection as a circle, in
+  three groups by how often its sales pay the creators, which of their contracts restrict who may move
+  the tokens, the whole table, and how it was counted. The page to link to for these numbers.
 - **Take the pledge** (`#/pledge`): the three steps for whoever owns an NFT contract (open the bid,
   create the pledge address, make it the payout address), then what arrived, how it was split, the
   notice before a lower pledge and the lock. The bid's form says how many tokens a week its terms can

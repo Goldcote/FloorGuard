@@ -4,6 +4,7 @@ import { isAddress } from "viem";
 import data from "../src/generated/royalties.json";
 import {
   type RoyaltyCollection,
+  byPaid,
   countText,
   ethText,
   findCollection,
@@ -54,6 +55,38 @@ describe("what a pledge would have been worth", () => {
   });
 });
 
+describe("who is paid", () => {
+  it("puts every collection into one of three groups and adds each up", () => {
+    const some = [
+      make({ paying: 0.2, volume: 100 }),
+      make({ paying: 0.201, works: "ask" }),
+      make({ paying: 0.8 }),
+      make({ paying: 0.801, volume: 10, works: "ask" }),
+      make({ paying: 1, volume: 20, works: "send" }),
+      make({ paying: 1, volume: 30, works: "locked" }),
+    ];
+    const { rarely, sometimes, mostly } = byPaid(some);
+    expect([rarely, sometimes, mostly].map((g) => g.collections.length)).toEqual([1, 2, 3]);
+    expect(rarely).toMatchObject({ volume: 100, paid: 4, gated: 0 });
+    expect(sometimes.gated).toBe(1);
+    // a project that stopped all transfers did not turn a marketplace away
+    expect(mostly).toMatchObject({ volume: 60, paid: 12, gated: 2 });
+  });
+
+  // README.md, docs/, research/royalties/README.md and paper/src/content.mjs say these numbers in words
+  it("finds in the data what the documents say about it", () => {
+    const { rarely, sometimes, mostly } = byPaid(collections);
+    expect([rarely, sometimes, mostly].map((g) => g.collections.length)).toEqual([36, 7, 78]);
+    expect([rarely, mostly].map((g) => [Math.round(g.volume), Math.round(g.paid), g.gated])).toEqual([
+      [15_366, 28, 0],
+      [4_270, 230, 59],
+    ]);
+    const works = (...kinds: string[]) => collections.filter((c) => kinds.includes(c.works)).length;
+    expect([works("sell"), works("send"), works("ask"), works("locked"), works("no", "")]).toEqual([58, 34, 27, 2, 0]);
+    expect(data.boughtBack).toEqual({ collections: 28, tokens: 1307, eth: 55.9 });
+  });
+});
+
 describe("finding a collection", () => {
   it("turns a name into a link and finds it again", () => {
     expect(slugOf("Sections by Grant Yun")).toBe("sections-by-grant-yun");
@@ -97,7 +130,7 @@ describe("the data", () => {
     for (const c of collections) {
       expect(isAddress(c.address, { strict: false }), c.name).toBe(true);
       expect(c.name.trim(), c.address).not.toBe("");
-      expect(["sell", "send", "ask", "no", ""], c.name).toContain(c.works);
+      expect(["sell", "send", "ask", "locked", "no", ""], c.name).toContain(c.works);
       expect(c.royalties, c.name).toHaveLength(weeks);
       expect(c.floors, c.name).toHaveLength(weeks);
       expect(c.paying, c.name).toBeGreaterThan(0);
