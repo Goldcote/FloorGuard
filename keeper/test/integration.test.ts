@@ -382,9 +382,11 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(await read<boolean>(d.vault, "Vault", "isPlayersHolding", [1n])).toBe(false);
 
     // Passes two hours into a sample interval, so that a pass and the checks after it share one interval.
-    // The first interval that starts after the lock has ended is the first whose draw the holding is in.
+    // The first such moment after the lock has ended is the first whose draw the holding is in. It is on
+    // the day the lock ends when that is before 02:00 UTC, which depends on when the test is run.
     const day = BigInt(DAY);
-    const eligible = lockedUntil - (lockedUntil % day) + day + 7_200n;
+    const sameDay = lockedUntil - (lockedUntil % day) + 7_200n;
+    const eligible = sameDay >= lockedUntil ? sameDay : sameDay + day;
     const first = eligible - 16n * day;
     for (let tokenId = 100n; tokenId < 130n; tokenId++) await send("owner", nft, "MockNFT", "mint", [accounts.owner.address, tokenId]);
     let token = 100n;
