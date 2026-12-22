@@ -6,6 +6,7 @@ import { useRoyalties } from "../viz/floorCheck";
 
 const UNVERIFIED = [
   "The contracts, by a professional auditor. Reviews by AI agents find real faults, and they also miss some.",
+  "The last review's detailed report. It called the checks at the hand-over to the multisig too weak. They have been rewritten since, and nobody but their author has reviewed the new ones.",
   "How it behaves on a public network, over weeks, with real people.",
   ...(LIVE_ON ? [] : ["An answer from the live Chainlink coordinator. On copies of Ethereum and Base Sepolia it accepted the request, but a copy cannot answer."]),
   "The web app with a real browser wallet, and the app's own security.",
@@ -61,7 +62,7 @@ export function Status() {
               it again.
             </li>
             <li>
-              <strong>More than 390 contract tests,</strong> among them long random runs across every contract at once. We then broke the code on purpose in 31 places: the tests caught all 31.
+              <strong>More than 400 contract tests,</strong> among them long random runs across every contract at once. We then broke the code on purpose in 101 places: the tests noticed 98 of them at once, and the other three have a test of their own now.
             </li>
           </ul>
         </div>

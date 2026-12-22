@@ -86,9 +86,9 @@ Anyone can compare a deployment with this repository. At the commit that was dep
 forge script script/CheckDeployment.s.sol --rpc-url https://sepolia.base.org
 ```
 
-It compares the code at every address with what this repository builds, looks for permissions that should not be
-there, and prints who holds which key and whether Chainlink will answer. If the endpoint refuses to return events
-over many blocks, set `LOG_RANGE` to what it allows.
+It proves that every contract was built by this repository's code, names whatever was done with it besides that,
+and prints who holds which key and whether Chainlink will answer. If the endpoint refuses to return events over
+many blocks, set `LOG_RANGE` to what it allows.
 
 ## What to try, and what to look for
 

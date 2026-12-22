@@ -25,8 +25,8 @@ fair odds: a dice win pays `stake / chance`, and the slots table (50x at 0.2%,
 table over all 10,000 rolls to confirm it. The edge is not kept by an operator:
 half of it goes to the Treasury as buyback budget and half stays in the games
 bankroll, to pay for the risk the bankroll carries. The owner can change that
-split. The owner also sets the price limits at which
-that budget is spent.
+split. The price limits at which a budget is spent are set by the account that
+owns the collection's contract, or by the owner.
 
 The edge that applies to a bet is stored with the bet when it is placed. How
 that edge is split between the bankroll and the Treasury is read when the bet
@@ -72,7 +72,8 @@ who held it.
 ## What has to be true of a deployment
 
 The claim holds only for a deployment where all of the following are true.
-None of them is true yet: nothing has been deployed to a public network.
+None of them is true yet: nothing has been deployed to a public network. A first
+launch on Ethereum would not contain the games at all, only the Vault's daily draw.
 
 - **The randomness provider is the Chainlink adapter.** `MockRandomness`, used on
   local chains, lets whoever calls it pick the number. Check `randomness()` on
@@ -88,8 +89,9 @@ None of them is true yet: nothing has been deployed to a public network.
 
 ## Limits
 
-- The Chainlink adapter has been tested against a simulated coordinator, not a
-  live one.
+- Chainlink's real coordinators accepted the adapter's requests on copies of
+  Ethereum and Base Sepolia. The answers were simulated there, because a copy
+  cannot get one. No live coordinator has answered yet.
 - The vault raffle's draw is uniform over activated points. Points can be bought
   by trading with oneself, only activated points count, and whoever requests the
   draw closes activation for everyone else. A raffle is not a fair distribution

@@ -2,102 +2,102 @@
 
 [![test](https://github.com/Goldcote/FloorGuard/actions/workflows/test.yml/badge.svg)](https://github.com/Goldcote/FloorGuard/actions/workflows/test.yml)
 
-An NFT marketplace protocol that spends its own fees on buying the cheapest
-tokens of the collections it trades.
+**Royalties that buy the floor.** A Floor Pledge is an address that splits whatever it receives. The share a
+project has pledged buys the cheapest NFTs of its own collection and locks them away; the rest is sent to the
+project. Make it the collection's royalty address, and every sale that pays a royalty, on any marketplace, buys
+a little of the floor.
 
-> **Unaudited and experimental. Do not deploy with real funds.**
-> The code has been through automated reviews only, not a professional audit.
-> Games, the lottery and paid raffles are regulated or prohibited in many
-> places. See [SECURITY.md](SECURITY.md).
+> **Unaudited prototype. Do not use it with real money.** It has been through many reviews by AI agents and no
+> professional audit, and no public network runs it yet. [SECURITY.md](SECURITY.md) says what can go wrong.
 
-Zero-royalty marketplaces reward sellers for undercutting each other.
-FloorGuard has no listings to undercut, and the part of each fee that is not
-paid to the NFT project (a project can be given up to half) becomes a budget
-for buying the cheapest tokens of that collection. How much difference that
-makes is modest: about one token bought for every fifty traded. See
-[docs/ECONOMICS-REVIEW.md](docs/ECONOMICS-REVIEW.md).
+**[Try the demo](https://goldcote.github.io/FloorGuard/)** (in your browser, with play money and no wallet) ·
+**[Read the design paper](docs/FLOORGUARD-V1.md)** ·
+**[Put your collection forward](https://github.com/Goldcote/FloorGuard/issues/new?template=pledge.yml)**
 
-**Start with the [FloorGuard v1 design paper](docs/FLOORGUARD-V1.md):** what it
-is, why now, what it can and cannot do, the open problems and how to help. It is
-also available as a designed
-[PDF and Word file](https://github.com/Goldcote/FloorGuard/releases/tag/paper-v1).
+## For a project: two transactions and one setting
 
-**Try the [demo](https://goldcote.github.io/FloorGuard/):** the web app in demo
-mode, in your browser. It is a simulation with play money and simulated time
-running 600 times faster; no wallet or chain is needed.
+1. **Open your floor bid.** A standing offer for any NFT of your collection. It starts at almost nothing and climbs
+   until a holder sells into it, up to a cap you set.
+2. **Create your pledge** and choose the share. You can raise it any day. Lowering it takes 30 days' public notice,
+   and you can lock it for longer.
+3. **Make the pledge your royalty address.** On OpenSea that is one field, under Creator Earnings. For a new
+   collection it can also be the payout address of the mint.
 
-The idea started as a
-[2024 white paper](https://x.com/captainPURU/status/1825613065502462081) and
-grew into the [v0.1 concept document](docs/WHITEPAPER-v0.1.md), kept as history.
-This repository is the first implementation.
+Whoever owns the NFT contract does this alone. Nobody has to approve it, nobody holds the money in between, and
+FloorGuard takes nothing from it. There is nothing for holders to buy or to move to.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A[Trading and<br/>prediction markets] -->|fees| B[Treasury budget<br/>per collection]
-    B -->|funds| C[Rising floor bid]
-    C -->|buys floor NFTs| D[Vault<br/>moving lock from 90 days]
-    D -->|auction proceeds| B
-    D -->|raffled to<br/>fee payers| A
+    S([Sales on any marketplace]) -->|royalties| P[Floor Pledge]
+    P -->|the pledged share| B[Budget<br/>one per collection]
+    P -->|the rest| T([The project])
+    B --> C[Climbing bid]
+    H([Any holder]) -->|sells an NFT| C
+    C --> V[Vault<br/>locked for 90 days at least]
+    V -->|auction proceeds| B
 ```
 
-1. **Marketplace.** Buyers post ETH offers on a token or on a whole collection,
-   and holders accept. There are no listings to undercut. A 2% fee goes to the
-   Treasury, and ERC-2981 royalties are paid up to a cap. A project can also be
-   given a share of the fees its collection generates.
-2. **Buyback.** The protocol quotes a standing bid for each collection. It rises
-   over time until a holder sells into it, then steps down and rises again, so
-   it finds the lowest price a holder will accept without an oracle. The bid is
-   never more than the collection's budget can pay, and money that arrives late
-   does not inherit a rise nobody could have been paid. The owner sets a maximum
-   price.
-3. **Vault.** Bought NFTs have a moving lock. From 90 days a daily random draw
-   picks holdings to unlock, so nobody knows the date in advance. A picked
-   holding unlocks only if the month's median floor is high enough (130% of its
-   purchase price at 90 days, falling to 100% at a year), and at most 5% of a
-   collection's holdings unlock in a week. Unlocked holdings are auctioned, with
-   proceeds returning to the budget, or raffled. One purchase in five is instead
-   raffled to players after 30 days, and raffle prizes vest for 30 days. Selling
-   one returns about enough to buy one back, so auctions do not increase the
-   number of tokens held; prizes return tokens to circulation.
-4. **Prediction markets.** Anyone can bet on a collection's floor going up or
-   down. 3% of winnings funds buybacks.
-5. **Games.** Dice, coinflip and slots against a house bankroll, and a pooled
-   lottery per collection. Half of the 2% edge on every wager and 5% of every
-   lottery pot fund buybacks for the collection the player backs; the other half
-   of the edge stays in the games bankroll, which anyone can fund for
-   redeemable shares.
-6. **Ticket raffles.** Anyone can raffle an NFT for paid tickets; 5% of ticket
-   revenue funds buybacks.
-7. **IP licensing.** Licences to use the artwork of NFTs held in the Vault, with
-   the fees funding buybacks.
-8. **Points and raffles.** Users earn points for the fees they generate. Points
-   that have been activated before a draw are a user's weight in raffles of
-   Vault NFTs. Points can be bought by trading with oneself; see
-   [SECURITY.md](SECURITY.md).
+- **The bid finds the floor by itself.** It doubles every six hours up to its base, then climbs slowly. When someone
+  sells into it, it drops a step and climbs again. So it finds the lowest price a holder will take, without a price
+  feed anybody could push.
+- **Only time raises it.** New money, new terms or the owner cannot make it jump. That one rule is what is left after
+  a series of reviews that did nothing but attack it.
+- **What it buys stays locked.** From 90 days on, a daily random draw decides which NFTs may leave, only if the
+  month's median floor is at or above what was paid, and never more than 5% of a collection's holdings in a week.
+  They leave by a public auction, and what it brings goes back into the same budget.
+- **Nobody can take the money.** A budget can be spent on its own collection's NFTs and on nothing else, whoever owns
+  the contracts. Other changes, such as the source of a price, wait at least two days in public.
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains each contract and lists
-where the code departs from the concept document. [docs/FAIRNESS.md](docs/FAIRNESS.md)
-explains how the games' results can be checked.
+It buys as much as the royalties pay for, and no more. It does not set a price and cannot stop one from falling. If
+half of a 5% royalty is pledged, about one NFT is bought for every forty that are sold.
 
-## Status
+## Is there anything left to pledge?
 
-| Part | State |
+Yes, where a collection's contract asks for royalties. In the 90 days to 22 December 2026 the creators of 8,807
+collections were paid 460 ETH on Seaport, the exchange behind OpenSea. Some of them, and what all of it was worth in
+their own NFTs at each week's floor:
+
+| Collection | Paid to its creators | In floor NFTs | Works with a floor bid |
+|---|---|---|---|
+| Quirkies | 21.86 ETH | 25 of 5,000 | After one step by the project |
+| Normies | 17.59 ETH | 87 of 6,829 | Yes |
+| Good Vibes Club | 12.60 ETH | 77 of 6,969 | Yes |
+| Blokyz | 12.50 ETH | 238 of 9,996 | After one step by the project |
+
+These are past sales, not a forecast, and none of these collections is connected with FloorGuard. The demo has
+93 collections to look up. How it was counted, and how each contract was tried on a copy of Ethereum:
+[research/royalties](research/royalties/README.md).
+
+## Where it stands
+
+| | |
 |---|---|
-| Contracts in `src/` | Implemented, with unit, fuzz and invariant tests |
-| Chainlink VRF adapter | Written, not tested against a live coordinator |
-| Deployment | Local chain only; simulated on Base Sepolia, not broadcast. See [docs/TESTNET.md](docs/TESTNET.md) |
-| Web app in `app/` | Every flow tested against a local chain with a built-in test account; not yet tested with a real browser wallet. Includes a demo mode that needs no wallet. See [app/README.md](app/README.md) |
-| Keeper bot in `keeper/` | Tested end to end on a local chain; not run on a public network. See [keeper/README.md](keeper/README.md) |
-| Reviews | Twelve automated review passes, an economics review and a front-end security review, recorded in [docs/AUDIT.md](docs/AUDIT.md). The latest changes to the games bankroll ("the house") have not been reviewed |
-| Audit | None |
+| Core contracts | Finished: pledges, budgets, floor bids, the vault. More than 400 tests, among them long random runs across every contract at once |
+| Audit | **None yet.** The scope is ready: 1,325 lines, [docs/AUDIT.md](docs/AUDIT.md). Reviews by AI agents and what they found are recorded there too |
+| Public networks | None yet. One command puts it on a test network, [docs/TESTNET.md](docs/TESTNET.md). The launch on Ethereum has been rehearsed from start to finish on a copy of it, [docs/LAUNCH.md](docs/LAUNCH.md) |
+| Web app | Runs as a demo, and against a local chain. Not tried yet with a real browser wallet. [app/README.md](app/README.md) |
+| Keeper | A bot for the daily steps anyone may take. [keeper/README.md](keeper/README.md) |
+| Token | None today, and nothing here needs one |
 
-A governance token from the concept document is not built. The full list is at the end of the architecture document.
+## The full version
 
-## Getting started
+A first launch would hold the core only. The repository has more, built and tested, for test networks and the demo.
+Each part is a source of fees for the budgets, and each needs its own audit. Games, lotteries and paid raffles are
+regulated or prohibited in many places.
 
-You need [Foundry](https://getfoundry.sh).
+- **A marketplace without listings.** Buyers make offers, holders accept. There is nothing to undercut, and part of the
+  2% fee goes to the collection's budget.
+- **Prediction markets** on a collection's floor.
+- **Dice, coinflip and slots** against a bankroll that anyone can fund, and a **lottery** per collection. How their
+  results can be checked: [docs/FAIRNESS.md](docs/FAIRNESS.md).
+- **Raffles**: of an NFT for paid tickets, and of NFTs from the vault among those who paid fees, weighted by points.
+- **Artwork licences** for NFTs in the vault.
+
+## Run it yourself
+
+You need [Foundry](https://getfoundry.sh) and Node 22.
 
 ```bash
 git clone --recurse-submodules https://github.com/Goldcote/FloorGuard.git
@@ -107,16 +107,18 @@ git clone --recurse-submodules https://github.com/Goldcote/FloorGuard.git
 forge test
 ```
 
-### Run it locally
-
-Start a local chain in one terminal:
+The app's demo needs no chain at all:
 
 ```bash
-anvil
+npm install --prefix app
 ```
 
-In another, deploy the protocol and a demo collection. The key below is anvil's
-public test account, which only has funds on your local chain.
+```bash
+npm run dev --prefix app
+```
+
+To run the real contracts, start `anvil` in one terminal. In another, deploy everything with a demo collection. The
+key below is anvil's public test account, which has money on your own machine only.
 
 ```bash
 forge script script/Deploy.s.sol --rpc-url local --broadcast --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
@@ -126,64 +128,45 @@ forge script script/Deploy.s.sol --rpc-url local --broadcast --private-key 0xac0
 forge script script/SeedLocal.s.sol --rpc-url local --broadcast --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
 ```
 
-Addresses are written to `deployments/31337.json`.
-
-Then run the web app against it:
-
 ```bash
-cd app
+npm run sync --prefix app -- --local
 ```
 
-```bash
-npm install
-```
+Start the app again and switch it to Live.
 
-```bash
-npm run sync -- --local
-```
-
-```bash
-npm run dev
-```
-
-and open http://localhost:5173. The app's own demo mode works without any
-chain.
-
-### Deploy to a testnet
-
-Follow [docs/TESTNET.md](docs/TESTNET.md).
-
-## Repository layout
+## What is where
 
 ```
-src/            contracts
-  oracles/      floor price oracles
-  randomness/   randomness providers
-test/           unit, fuzz, invariant and end-to-end tests
-script/         deployment and local seeding
-app/            web front end
-keeper/         bot for the maintenance calls anyone may make
-docs/           architecture and the original concept documents
+src/            the contracts; oracles/, randomness/, periphery/ and testnet/ inside
+test/           unit, fuzz, invariant and end-to-end tests; test/fork/ runs on copies of Ethereum
+script/         deployment, its checks, the hand-over and the two rehearsals
+app/            the web app and its demo
+keeper/         the bot for the daily steps
+research/       what royalties are really paid, and which collections work
+docs/           the paper, architecture, reviews, test network and launch guides
+paper/          builds the paper's PDF and Word file
 ```
 
-## Contributing
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains every contract. The idea started as a
+[2024 article](https://x.com/captainPURU/status/1825613065502462081) and the
+[v0.1 concept](docs/WHITEPAPER-v0.1.md), both kept as history.
 
-Issues and pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) says where to start. Please run `forge fmt` and `forge test`
-(and, for changes in `app/` or `keeper/`, `npm test` there) before opening a
-pull request, and add tests for behaviour you change. CI runs the same checks. Report
-vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+## Taking part
+
+The most useful things right now: **a collection that wants to go first**, someone who tries to **break the core**,
+and people who **use the app and say what confuses them**. [CONTRIBUTING.md](CONTRIBUTING.md) says where to start, and
+the [open problems](docs/FLOORGUARD-V1.md#13-open-problems) are listed as issues. Report a vulnerability privately, as
+described in [SECURITY.md](SECURITY.md).
 
 ## Supporting development
 
-FloorGuard is built in the open and has no token, no team allocation and no
-protocol fee for its developers. If you want to support the work, donations are
-welcome at:
+FloorGuard is built in the open. There is no token today, no team allocation and no protocol fee for its developers. If
+you want to support the work, donations are welcome at:
 
 **`goldcote.eth`**
 
-Check what the name resolves to yourself before sending anything. Donations go
-to the developers, not to the protocol's Treasury, and buy nothing: no points,
-no rights and no say over the protocol.
+Check what the name resolves to yourself before sending anything. Donations go to the developers, not to a collection's
+budget, and buy nothing: no points, no rights and no say over the protocol.
 
 ## Licence
 

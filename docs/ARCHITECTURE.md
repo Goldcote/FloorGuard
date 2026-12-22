@@ -5,42 +5,79 @@ concept documents are kept for history in
 [WHITEPAPER-v0.1.md](WHITEPAPER-v0.1.md); where the two differ, this file and the
 code are right. The differences are listed at the end.
 
+## Two sizes
+
+The contracts can be deployed in two profiles.
+
+- **Core** is what a project needs to have its royalties buy its floor: the Treasury, the BuybackEngine, the
+  Vault with its randomness adapter, the SalesFloorOracle, the FloorPledgeFactory and the FloorSweeper. It is
+  all the deploy script will put on a network where ETH is worth something: 19 transactions, about 12.2
+  million gas.
+- **Full** adds the marketplace, points and raffles, prediction markets, games, the lottery, ticket raffles
+  and licences. It runs on test networks and local chains, about 33 million gas.
+
+A part that was not deployed is recorded as the zero address, and the app and the keeper leave out what is
+not there.
+
 ## Contracts
 
-| Contract | Role |
-|---|---|
-| `Marketplace` | Escrowed ETH offers on one token or on any token of a collection. A holder accepts to swap. 2% fee to the Treasury, ERC-2981 royalties honoured up to a cap. |
-| `Treasury` | Holds fees as a separate buyback budget per collection, after an optional share for the NFT project. Only the BuybackEngine can spend. |
-| `BuybackEngine` | Quotes a standing bid per collection that rises until a holder sells into it. Pays from the collection's budget and sends the NFT to the Vault. |
-| `Vault` | Locks bought NFTs. From 90 days a daily random draw picks holdings to unlock, if the 30-day median floor is high enough, under a weekly cap. Then raffle, relock or Dutch auction. One purchase in five goes to players' raffles after 30 days. |
-| `PredictionMarket` | Pooled higher/lower bets on a collection's floor. 3% fee on winnings to the Treasury. |
-| `Games` | Dice, coinflip and slots against a house bankroll. Half of the edge on each wager goes to the Treasury; the bankroll keeps the other half. |
-| `Lottery` | A pooled ETH lottery per collection. 5% of each pot goes to the Treasury. |
-| `TicketRaffle` | Anyone raffles an NFT for paid tickets. 5% of ticket revenue goes to the Treasury. |
-| `IPLicenseManager` | Sells time-limited licences for NFTs held in the Vault. Licence fees go to the Treasury. |
-| `Points` | Non-transferable points earned per ETH of fees generated. Raffle weights. |
-| `VaultRaffle` | Raffles vault NFTs to points holders using a randomness provider. |
-| `SalesFloorOracle` | Floor from the protocol's own floor-type sales (lower median of the last 7). |
-| `PushFloorOracle` | Floor pushed by trusted reporters from off-chain data. |
-| `ChainlinkVRFRandomness` | Adapter from the randomness interface to Chainlink VRF v2.5. |
+| Contract | Profile | Role |
+|---|---|---|
+| `Treasury` | core | Holds a separate buyback budget per collection. Only the BuybackEngine can spend from it. |
+| `BuybackEngine` | core | Quotes a standing bid per collection that climbs until a holder sells into it. Pays from the collection's budget and sends the NFT to the Vault. |
+| `Vault` | core | Locks bought NFTs. From 90 days a daily random draw picks holdings to unlock, if the 30-day median floor is high enough, under a weekly cap. Then a public Dutch auction, or a raffle if there is one. |
+| `FloorPledge` | core | A royalty address. Splits what arrives between a collection's budget and the project. |
+| `FloorPledgeFactory` | core | Creates pledges and keeps the list of them. Has no owner and holds nothing. |
+| `FloorSweeper` | core | Lets anyone buy a listing below the bid and sell it into the bid in one transaction, with borrowed money if needed. Holds nothing. |
+| `SalesFloorOracle` | core | Floor from the protocol's own floor-type sales (lower median of the last 7). |
+| `ChainlinkVRFRandomness` | core | Adapter from the randomness interface to Chainlink VRF v2.5. |
+| `Marketplace` | full | Escrowed ETH offers on one token or on any token of a collection. A holder accepts to swap. 2% fee to the Treasury, ERC-2981 royalties honoured up to a cap. |
+| `PredictionMarket` | full | Pooled higher/lower bets on a collection's floor. 3% fee on winnings to the Treasury. |
+| `Games` | full | Dice, coinflip and slots against a house bankroll. Half of the edge on each wager goes to the Treasury; the bankroll keeps the other half. |
+| `Lottery` | full | A pooled ETH lottery per collection. 5% of each pot goes to the Treasury. |
+| `TicketRaffle` | full | Anyone raffles an NFT for paid tickets. 5% of ticket revenue goes to the Treasury. |
+| `IPLicenseManager` | full | Sells time-limited licences for NFTs held in the Vault. Licence fees go to the Treasury. |
+| `Points` | full | Non-transferable points earned per ETH of fees generated. Raffle weights. |
+| `VaultRaffle` | full | Raffles vault NFTs to points holders using a randomness provider. |
+| `PushFloorOracle` | full | Floor pushed by trusted reporters from off-chain data. |
 
 ```mermaid
 flowchart TD
-    M[Marketplace<br/>2% fee] -->|fee, per collection| T[Treasury<br/>budget per collection]
-    P[PredictionMarket<br/>3% of winnings] -->|fee, per collection| T
-    T -->|pays the seller| B[BuybackEngine<br/>rising floor bid]
+    S[Sales on any marketplace<br/>that pays royalties] -->|royalty| P[FloorPledge<br/>the project's payout address]
+    P -->|pledged share| T[Treasury<br/>budget per collection]
+    P -->|the rest| PR([Project])
+    M[Full version: marketplace,<br/>games, prediction markets] -.->|fees, per collection| T
+    T -->|pays the seller| B[BuybackEngine<br/>climbing floor bid]
     H([Holder]) -->|sells any token| B
     B -->|NFT| V[Vault<br/>moving lock from 90 days]
-    V -->|Dutch auction proceeds| T
-    V -->|prize| R[VaultRaffle]
-    M -.->|points for fees| PT[Points]
-    P -.->|points for fees| PT
-    PT -.->|weights| R
-    R -->|NFT| W([Winner])
-    M -.->|collection-offer fills| O[SalesFloorOracle]
-    B -.->|buyback fills| O
+    V -->|public auction, proceeds| T
+    V -.->|full version: prize| R[VaultRaffle]
+    B -.->|sales| O[SalesFloorOracle]
     O -.->|floor| V
 ```
+
+## Floor pledges
+
+A project creates a `FloorPledge` through the factory and names it as the payout address for its creator
+earnings, on OpenSea or anywhere else that pays royalties, or as the place its mint proceeds go. Nothing
+about the collection or where it trades has to change.
+
+- **Splitting.** `flush()` can be called by anyone. Of all the ETH and wrapped ETH that arrived, the pledged
+  share goes to the collection's budget and the rest to the project. If the project's address cannot take
+  ETH, its part waits in the pledge (`owedToProject`) and the floor's share goes ahead without it; the
+  project can collect it elsewhere with `withdraw`.
+- **The pledge** (`pledgeBps`) can be raised at once. A lower one is announced on chain and takes effect with
+  the first split after 30 days, for what arrives from then on. `lockPledge` promises not to lower it before a
+  date, or ever.
+- **What it cannot do.** It binds what arrives at it. It cannot stop a project from pointing its royalties
+  somewhere else, which anyone can see from the sales that follow.
+- **Other tokens** go to the project whole (`rescueToken`, `rescueNft`). Wrapped ETH is income and leaves only
+  through `flush`. `unwrap(wrapper)` turns the balance a pledge has in a pool that works like wrapped ETH,
+  such as Blur's bidding pool, into ETH, so that it is split like everything else. Anyone may call it.
+- Each pledge is a contract of its own and not a proxy, so receiving ETH costs almost nothing: a mint
+  contract that pays out with `transfer` and its 2,300 gas can still pay it.
+- `FloorPledgeFactory` keeps two lists: `pledgesOf(collection)`, to which anyone can add, and
+  `pledgesBy(creator)`, to which only the creator can. The second is how the app finds a project's own pledge.
 
 ## Marketplace
 
@@ -67,16 +104,22 @@ the oracle. This stops someone deploying a throwaway collection to farm points.
 
 ## Treasury and budgets
 
-Fees are not pooled. `deposit(collection)` credits that collection's budget, so
-the fees from trading a collection are spent on buying that collection's tokens
-and one collection cannot spend another's fees. ETH sent without a collection sits in
+Money is not pooled. `deposit(collection)` credits that collection's budget, so
+a collection's royalties and fees are spent on buying that collection's tokens
+and one collection cannot spend another's. ETH sent without a collection sits in
 `unallocated` until the owner assigns it with `allocate`.
+
+The address that may spend budgets (`spender`, the BuybackEngine) is set once, at
+deployment, and cannot be changed by anyone afterwards. Neither can the Vault's
+engine. So no owner action redirects a budget: it leaves only to somebody who sells
+a token of that collection into its bid.
 
 ### Where the money sits
 
 | Pot | Filled by | Leaves to | Who decides |
 |---|---|---|---|
-| Collection budget (`budgetOf`) | Fees on that collection, vault auction proceeds, donations | Holders who sell into the floor bid | Nobody per payment; the owner sets the bid curve |
+| A pledge | Royalties and whatever else is sent to it | The collection's budget and the project | Its project sets the share; anyone may split |
+| Collection budget (`budgetOf`) | Pledges, fees on that collection, vault auction proceeds, donations | Holders who sell into the floor bid | Nobody per payment; the collection's steward sets the bid's terms |
 | Project share (`owedTo`) | The owner-set share of a collection's fees, at most 50% | The project's recipient address, when it claims | The owner sets recipient and share |
 | Unallocated | Plain ETH transfers, fees from unsupported collections | A collection budget | The owner, with `allocate` |
 | Games bankroll | Depositors, who receive shares; losing stakes; half of each edge | Winning players, and share holders who redeem | Share holders. The owner cannot withdraw it |
@@ -85,107 +128,121 @@ and one collection cannot spend another's fees. ETH sent without a collection si
 | Ticket raffle revenue | Ticket sales | The raffle's creator, 5% to the Treasury, or refunds | The raffle outcome |
 | Lottery pots | Ticket sales | The round's winner, 5% to the Treasury, or refunds | The draw |
 
-There is no team wallet, staking pool or token. Vault auction proceeds are
+There is no team wallet and no staking pool, and no token today. Vault auction proceeds are
 recycled capital and are not split with the project.
 
 ### Who controls it
 
-Every contract has one `owner`, set at deployment. The owner cannot withdraw from
-the Treasury, but it chooses the spender, the oracles and the randomness
-providers, so it has to be fully trusted. Each NFT project can also deploy its
-own instance of the protocol and be its own owner.
+Every contract except the pledges, their factory and the sweeper has one `owner`, set at deployment. On a
+network where ETH is worth something the deploy script accepts only one arrangement: an OpenZeppelin
+`TimelockController` with a delay of at least two days owns every contract, and a multisig (`OWNER`) is its
+only proposer and executor. Each owner action is then public for the delay before it can run. On a test
+network the owner may be a plain key.
 
-What the owner is, is the deployer's choice, and the contracts do not care:
+[SECURITY.md](../SECURITY.md) lists what nobody can do, what the owner can do after its wait, what the
+guardian can do at once, and what a project can do for its own collection. In short: the owner cannot reach
+budgets, and NFTs leave the Vault only by public auction or, where a raffle exists, as its prizes.
 
-- a single wallet, which is fine for a testnet and nothing else;
-- a multisig, by setting `OWNER`;
-- a multisig behind a timelock, by also setting `TIMELOCK_DELAY`. The deploy
-  script then creates an OpenZeppelin `TimelockController` that owns every
-  contract, with `OWNER` as its only proposer and executor, so each owner action
-  is public for the delay before it can run.
+Whether a raffle can exist is a choice at deployment. With `VAULT_RAFFLE=never` the Vault gives up naming one
+for good (`renounceRaffle`), and nobody, whoever the owner is, can take an NFT out except by buying it in a
+public auction. With `VAULT_RAFFLE=later` the owner can still name one, once.
 
-Ownership transfers are two-step. `script/AcceptOwnership.s.sol` completes the
-handover in either setup.
+Every contract is built through the factory at `0x4e59b44847b379578588920cA78FbF26c0B4956C` that all networks
+share, with the block as the salt. Its address then follows from its creation code, its constructor's arguments
+and the block, so an address proves how the contract behind it began.
 
-Adding a collection is an owner action: mark it supported on the Marketplace,
-set its bid curve on the BuybackEngine, and optionally set a project share, a
-minimum auction reserve, and enable predictions, games, ticket raffles and a
-lottery. `script/AddCollection.s.sol` does all of that in one run; licence tiers
-are set separately. The script has to be broadcast by the owner, so run it
-before handing ownership to a multisig or timelock, or have that owner submit
-the same calls. After that, no bot is needed to execute buybacks: holders sell into the bid
-themselves. The owner still has to keep each collection's maximum price in line
-with the market.
+Ownership transfers are two-step. `script/AcceptOwnership.s.sol` completes the hand-over: it first recomputes
+every address from this repository's code, checks where each contract points, reads everything that has happened
+to it since, and refuses if the deployer did anything that a clean deployment does not do.
+`script/CheckDeployment.s.sol` does the same for anyone, at any time, without a key.
 
-## BuybackEngine: the rising bid
+### Adding a collection
 
-The engine needs to buy at the lowest price a holder will accept without being
-told what that price is. For each collection the owner configures a curve:
+Nobody has to be asked. Whoever owns the NFT contract (what its `owner()` returns) is the collection's
+*steward* and can open and run its floor bid, set its lowest auction price (`setMinReserve`), and point a pledge
+at it. For a contract without an owner that can act, the protocol's owner can name a steward
+(`appointSteward`). In the full version the owner still chooses which collections take part in the marketplace,
+points, players' share, prediction markets, games and raffles; `script/AddCollection.s.sol` does all of that in
+one run.
+
+After that, no bot is needed to carry out buybacks: holders sell into the bid themselves.
+
+## BuybackEngine: the climbing bid
+
+The engine needs to buy at the lowest price a holder will accept without being told what that price is. So the
+bid starts at almost nothing and climbs until somebody sells. For each collection the steward sets four terms:
+
+| Term | Meaning |
+|---|---|
+| `basePrice` | Up to here the bid climbs fast. Near the floor, or a little below. |
+| `maxPrice` | The bid never goes above this. |
+| `growthBpsPerDay` | The slow climb above the base, as a share of the base a day (at most 50%). |
+| `stepDownBps` | The drop after each sale (at most 50%). |
 
 ```
-curve(t) = min(maxPrice, basePrice * (1 + growthBpsPerDay * elapsed / 1 day))
-bid(t)   = min(curve(t), the collection's budget)
+climb(t) = from * 2^(t / 6 hours)                         until it meets basePrice
+           basePrice * (1 + growthBpsPerDay * days since) from there, up to maxPrice
+bid(t)   = min(climb(t), the collection's budget)
 ```
 
-Any holder can call `sell(collection, tokenId, minPrice)` and is paid the current
-bid from the collection's budget. After a sale the curve restarts one step
-(`stepDownBps`) below the sale price.
+(Each doubling is drawn as a straight line.) A new bid starts from 0.0001 ETH, so a base of 1 ETH is reached
+after about 79 hours if nobody sells before. A sale starts the next round one step below its price.
 
-Four rules keep the bid from running ahead of the market:
+Any holder can sell any token of the collection at the bid as it stands: `sell(collection, tokenId, minPrice)`
+after an approval, or in one transaction and without one by sending the token to the engine with
+`safeTransferFrom` and the lowest price they accept. The second way also works for collections that let owners
+move their tokens but stop contracts from pulling them.
 
-- **The bid is never more than the budget can pay.** With a thin budget the bid
-  is the budget itself, rising as fees arrive, and a sale happens when it
-  reaches the cheapest seller's price.
-- **Late money does not inherit a rise nobody could have been paid.** The curve
-  keeps drifting up while the budget cannot cover it, but whenever a budget
-  grows the Treasury tells the engine, and if the budget could not cover the
-  curve until then, the curve restarts from the higher of its base and the old
-  budget. A deposit therefore never lowers the bid, and money arriving late or
-  in a lump starts from where the bid really was.
-- **The base follows a falling market.** A sale limited by a thin budget may be
-  far below the base. It pulls the base down by up to three steps before the
-  usual one, so a few such sales bring the base to the market without one cheap
-  sale collapsing the curve.
-- **No bid below a minimum.** The engine does not buy below a share of the
-  current base (`minBidBpsOf`, a tenth unless the owner sets it), which stops a
-  nearly empty budget from buying a token for dust from a seller who named no
-  minimum price. Because it is a share of the base, it follows the market down.
+### The bid never jumps
 
-The cooldown, if set, must be short: after a sale the curve needs
-`stepDown / ((1 − stepDown) × growth)` days to regrow to its last price (12.6
-hours at 5% and 10% a day, 42 hours at the onboarding script's 15%).
-`setFillCooldown` rejects anything longer.
+One rule keeps this safe for people who do not trust each other: **nothing anybody does raises what a seller
+is paid within a transaction. Only time raises it.** That holds for the steward changing the terms, for the
+owner, and for money arriving.
 
-What these rules do not cover: if the market falls sharply while almost no
-fees arrive, the base stays above the market, and a lump arriving then is spent
-from that stale base. In a review's model, a floor that halved with no inflow
-followed by a lump was overpaid by 15% at a 15% step. The owner or guardian
-should lower the bid before a lump arrives in a fallen market.
+- **Late money does not raise the bid.** With a thin budget the bid is the budget itself. When a budget grows,
+  the Treasury tells the engine, and if the budget did not cover the climb until then, the climb goes on from
+  the old budget. This is why paying into a budget has to be sent with enough gas for that notice: a call that
+  leaves too little for it reverts.
+- **New terms go on from the standing bid.** A higher base is reached by climbing to it, at the usual speed.
+- **Every price is open to everybody before a higher one is.** So nobody can shut the others out, let the
+  price rise, and sell to themselves.
 
-Holders compete to be the first to accept once the bid reaches the lowest price
-any of them will take. No oracle is involved. The owner's `maxPrice` is the
-upper limit on what the engine pays. A `guardian` address, if set, can lower a
-collection's base and maximum price or pause it. Each call also restarts the
-curve, so a guardian can hold a bid down but never raise it: a fast key for a
-falling market while the owner sits behind a timelock.
+And the other way round: **nobody can dip the bid for a moment.** Terms whose base or cap is below the standing
+bid, a smaller drop after a sale, and reopening after a pause all start the bid from 0.0001 ETH again. Whoever
+turns away a seller they see coming gives up the whole climb.
 
-Buying the cheapest listing on another venue and selling it into the bid pays
-only when the bid exceeds that listing by the buyer's costs, roughly 1 to 6%
-plus gas. A bid that has settled at the lowest price holders accept is below
-that, so it takes tokens off the market without lifting listings elsewhere.
+### The base follows the market
 
-These rules were added after an economics review found that the earlier design
-drifted to `maxPrice` whenever fees arrived slowly; see
-[ECONOMICS-REVIEW.md](ECONOMICS-REVIEW.md). A follow-up review simulated them:
-with sellers who accept at the floor, the engine paid 1.00 times the floor in
-every steady, rising and falling scenario. A single holder who dominates a
-collection's supply can still wait for a higher bid (1.17 to 1.34 times the
-floor in the model, with the cap at 1.5).
+A sale far below the base, on the way up or because the budget is thin, lowers the base by three steps, but
+never by more than half before the usual step. A few such sales bring the base to a fallen market, and one
+token given away does not wipe it out.
 
-The bid only finds the true floor for a collection with a fixed supply. If
-tokens can still be minted, the cheapest seller is the minter and the bid finds
-the mint price instead. Only fully minted collections whose owner cannot mint
-more should be supported.
+### Guardian and pause
+
+A `guardian`, if set, can lower a collection's base and cap (`lowerBid`) or stop its bid (`pauseBid`), at once.
+Of a price given and the price that stands, the lower counts, so nothing that comes first can make its call
+fail. It can never raise anything, and only the protocol's owner can let a bid run again that the guardian
+paused: a fast key for a bad day while the owner sits behind a timelock.
+
+### What it pays
+
+No oracle is involved. Holders compete to be the first to accept once the bid reaches the lowest price any of
+them will take. In simulations with competing sellers the bid never paid more than the floor, in steady, rising
+and falling markets and when a lump of money arrived after a crash. The rule needs other sellers: a single
+patient holder who dominates a collection can wait for a higher price, up to the cap, and whoever can mint more
+tokens can sell those. [ECONOMICS-REVIEW.md](ECONOMICS-REVIEW.md) has the numbers and
+[SECURITY.md](../SECURITY.md) says what to look at before funding a collection.
+
+Speed has a price too. The bid buys one token per climb, so a very large budget is spent slowly: at 10% a day
+and a 15% drop, about 0.57 floor tokens a day at most. A steward who expects more sets a steeper climb or a
+smaller drop and accepts that a patient seller can take more.
+
+### Buying what is listed cheaper
+
+Where a listing on another marketplace is cheaper than the bid, `FloorSweeper` lets anyone buy it and sell it
+into the bid in one transaction, borrowing the money for that transaction if the network has a flash lender.
+Whoever calls it keeps the difference, less gas. It refuses bundles, reverts unless the promised profit is left,
+and holds nothing between transactions. So an undercut listing is somebody's reason to sell into the bid.
 
 ## Vault
 
@@ -213,10 +270,16 @@ moment, and never all at once.
   sample after a request records that median before it can push an old sample
   out, so a sample taken once the draw is known cannot change the outcome.
   Moving the median takes more than half of a month's samples, not one moment.
-  A collection whose oracle often has no fresh price (the sales oracle needs
-  three sales within seven days; the Vault rejects prices older than three
-  days) may never collect 15 samples; its holdings then unlock only by
-  governance, or once it reads a push oracle.
+- **Readings from the bid's own purchases.** A core deployment has no
+  marketplace, so the sales oracle hears only of what the bid buys. It gives a
+  price once it has seen three sales within thirty days, and the Vault takes a
+  sample from it for seven days after the last one. A bid that buys about three
+  tokens a month is enough for a median (`test/CoreRelease.t.sol`). Below that
+  a collection's holdings unlock only by governance, or once the Vault reads
+  another oracle. Of the 93 collections in
+  [research/royalties](../research/royalties/README.md), 54 would have been
+  above that line in the last 90 days with half of their royalties pledged, and
+  64 with all of them.
 - **A required floor that falls with age.** A picked holding unlocks only if
   that median is at least `requiredFloorBps(age)` of its purchase price: 130% at
   90 days, falling in a straight line to 100% at a year. A holding bought near a
@@ -229,8 +292,9 @@ moment, and never all at once.
   (`releaseAllowance`), so a rally cannot release a whole vintage at once. The
   windows are fixed, not rolling: up to twice the cap less one can unlock close
   together across a boundary. Picked holdings compete for the cap, and whoever
-  calls `unlock` first chooses which of them uses it. Governance unlocks do not
-  count, and a relock does not return the slot.
+  calls `unlock` first chooses which of them uses it. The owner's unlocks count
+  like any other, so nobody can empty the Vault onto the market, and a relock does
+  not return the slot.
 - `unlock` is permissionless and succeeds when all of the above hold
   (`canUnlock`).
 - The owner can `governanceUnlock` early, or `relock` to extend. Without a
@@ -240,9 +304,12 @@ moment, and never all at once.
 
 ### The players' share
 
-`playersShareBps` of purchases (20%, one in five, by default; the owner can set
-0 to 50%) are set aside for players when they are bought, spread evenly by a
-running remainder. Such a holding is locked for 30 days (`PLAYERS_LOCK`) and
+This is part of the full version: it needs a raffle. In collections the owner has
+switched it on for (`setPlayersCollection`), `playersShareBps` of purchases (20%, one
+in five, by default; the owner can set 0 to 50%) are set aside for players when they
+are bought, spread evenly by a running remainder. It is a choice per collection
+because anyone can open a bid for a contract of their own, whose tokens should not
+become prizes. Such a holding is locked for 30 days (`PLAYERS_LOCK`) and
 never goes through the draw: after 30 days anyone can call `releaseToPlayers`,
 which sends it to the vault raffle, where points holders (traders and players
 alike) compete for it. The owner can take a holding out of the players' share
@@ -255,30 +322,27 @@ about one in sixty-two stays off the market.
 
 ### Release
 
-- While a holding is unlocked, the owner can `sendToRaffle`, `relock` or
-  `startAuction`. If it is still unlocked 30 days after it unlocked (or after an
-  auction on it was cancelled), anyone can start the auction.
-- The reserve of an oracle-priced auction is the highest of the oracle floor, the
-  unlock price (the multiple recorded at unlock, 130% after a governance unlock,
-  times the purchase price) and an owner-set minimum for the collection
-  (`minReserveOf`).
-- The auction opens at 16 times its reserve, or 16 times the median floor
-  recorded when the holding unlocked if that is higher. The price halves every
-  day and holds at the reserve. The opening price is deliberately far above the market, so the
-  sale price is found by buyers competing on the way down. With a single
-  interested buyer the sale price is the reserve. This matters because
-  the sales oracle can be pushed down for free: a low reading lowers the reserve
-  towards the unlock price but cannot make the auction open below market, unless
-  the market is more than 16 times that opening basis. The recorded floor is a
-  30-day median, which is harder to move than one reading but still a help, not
-  a guarantee: the owner-set `minReserveOf` is the protection to rely on.
-- An oracle-priced auction that has rested at its reserve for a day without a
-  buyer can be restarted by anyone, at fresh oracle prices. Proceeds go to the
-  collection's budget.
-- `startAuctionWithPrices` lets the owner choose the prices, for example to exit
-  a collection that has collapsed or whose oracle is dead. Only the owner can
-  restart or replace such an auction. `cancelAuction` takes a holding off
-  auction and starts the 30-day window again.
+- While a holding is unlocked, the owner can `relock` it, `startAuction`, or `sendToRaffle` if there is a
+  raffle. If it is still unlocked 30 days after it unlocked (or after an auction on it was cancelled), anyone
+  can start the auction.
+- **An auction is announced a day ahead.** Whoever starts it, it can first be bought `AUCTION_NOTICE` (one day)
+  later, so nobody can start and buy before others have seen it.
+- The reserve is the highest of the unlock price (the multiple recorded at unlock, 130% after a governance
+  unlock, times the purchase price), the oracle floor if there is a fresh one, and the collection's own minimum
+  (`minReserveOf`, set by its steward or the owner). An auction does not need a working oracle.
+- It opens at 16 times its reserve, or 16 times the median floor recorded when the holding unlocked if that is
+  higher. The price halves every day and holds at the reserve. The opening price is deliberately far above the
+  market, so the sale price is found by buyers competing on the way down. With a single interested buyer the
+  sale price is the reserve. This matters because the sales oracle can be pushed down for free: a low reading
+  lowers the reserve towards the unlock price but cannot make the auction open below market, unless the market
+  is more than 16 times that opening basis. The recorded floor is a 30-day median, which is harder to move than
+  one reading but still a help, not a guarantee: `minReserveOf` is the protection to rely on.
+- An auction that has rested at its reserve for a day or two without a buyer can be restarted by anyone.
+  Proceeds go to the collection's budget.
+- `startExitAuction` lets the owner choose how far the price may fall, to leave a collection that has collapsed.
+  It opens as high as any other auction and falls once a day in public, so everyone else can buy before it gets
+  cheap. Only the owner can restart or replace such an auction. `cancelAuction` takes a holding off auction and
+  starts the 30-day window again.
 
 ## PredictionMarket
 
@@ -504,15 +568,18 @@ revert when they have no price. Consumers apply their own staleness limit.
   may be rares.
 - `PushFloorOracle` stores what its reporters push.
 
-Deployed defaults: the Vault reads the sales oracle and the PredictionMarket
-reads the push oracle. The Vault's unlock condition reads its own 30-day median
-of daily samples of its oracle, not the oracle directly.
+The bid itself reads neither. Deployed defaults: the Vault reads the sales oracle
+and the PredictionMarket reads the push oracle. The Vault's unlock condition reads its own 30-day median
+of daily samples of its oracle, not the oracle directly. The sales oracle uses sales up to 30 days old
+(`maxAge`) and the Vault a price up to 7 days old (`maxOracleAge`). An old price can make an unlock early
+or late, but no auction sells below what the holding needed to unlock.
 
 ## Differences from the v0.1 whitepaper
 
 | Whitepaper | Code | Why |
 |---|---|---|
-| Engine "accepts an offer" to buy | Engine quotes a rising bid that holders sell into | The marketplace has bids only, so there was nothing for the engine to buy from |
+| Fees of its own marketplace fund everything | Royalties from any marketplace, through a pledge; the own marketplace is part of the full version | A new marketplace has no trades to begin with. Royalties that are already being paid do not have to be moved |
+| Engine "accepts an offer" to buy | Engine quotes a climbing bid that holders sell into | The marketplace has bids only, so there was nothing for the engine to buy from |
 | Treasury triggers a buyback inside `receive()` | Buybacks happen when a holder calls `sell` | Every fee payment would have carried the gas and reentrancy risk of a purchase |
 | One shared treasury | A budget per collection | Fees from a collection defend that collection |
 | Chainlink NFT floor feeds, Reservoir | Pluggable oracle with two implementations | Avoids depending on one external feed |
@@ -526,12 +593,14 @@ of daily samples of its oracle, not the oracle directly.
 The contracts are plain Solidity 0.8.28 compiled for the Cancun EVM, pay in
 native ETH and trade standard ERC-721 tokens. They deploy unchanged to Ethereum
 mainnet and to EVM rollups such as Base, Arbitrum and Optimism. The largest
-contract is under 10 KB, well under the 24 KB limit.
+contract, the Vault, is 16.2 KB, under the 24 KB limit.
 
 ## Not built yet
 
 - Revenue-share and exclusive licences
-- A governance token; the owner is a single address, meant to be a multisig
+- A governance token. There is none today; the owner is a multisig behind a timelock
+- Pledges in other currencies than ETH and wrapped ETH
+- Points that count only for the collection that earned them (see [SECURITY.md](../SECURITY.md))
 - Burning vault NFTs
 - Streak, referral and daily bonuses for points
 - A share of prediction fees for the NFT project
