@@ -125,7 +125,7 @@ Everything happens from a clean checkout of the audited commit, tagged, with not
 What a collection's team does and has to know is in [FOR-COLLECTIONS.md](FOR-COLLECTIONS.md). For each of them, before
 it pledges:
 
-1. **Try its real contract** on a copy of Ethereum. The answer is one of four, explained in
+1. **Try its real contract** on a copy of Ethereum. The answer is one of five, explained in
    [research/royalties](../research/royalties/README.md#does-a-floor-bid-work-with-the-collection):
 
    ```bash

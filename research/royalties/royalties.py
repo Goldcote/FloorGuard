@@ -59,6 +59,8 @@ CALLED = {
     "Milady": "Milady Maker",
     "mfer": "mfers",
     "AcclimatedMoonCats": "Acclimated MoonCats",
+    "BoredApeKennelClub": "Bored Ape Kennel Club",
+    "PudgyPresent": "Pudgy Present",
 }
 
 DAY = 86_400
