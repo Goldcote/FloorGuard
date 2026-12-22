@@ -16,8 +16,11 @@ import {Games} from "../src/Games.sol";
 import {TicketRaffle} from "../src/TicketRaffle.sol";
 import {Lottery} from "../src/Lottery.sol";
 import {IPLicenseManager} from "../src/IPLicenseManager.sol";
-import {IRandomnessProvider} from "../src/interfaces/IFloorGuard.sol";
+import {FloorPledge} from "../src/FloorPledge.sol";
+import {FloorPledgeFactory} from "../src/FloorPledgeFactory.sol";
+import {IRandomnessProvider, IWETH} from "../src/interfaces/IFloorGuard.sol";
 import {MockNFT} from "./mocks/MockNFT.sol";
+import {MockWETH} from "./mocks/MockWETH.sol";
 import {MockRandomness} from "./mocks/MockRandomness.sol";
 
 /// @dev Cannot receive ETH. Can receive NFTs.
@@ -116,6 +119,10 @@ contract SystemHandler is Test {
     MockRandomness public rndShared;
     /// The Vault's own provider for its daily unlock draw.
     MockRandomness public vaultRnd;
+    MockWETH public weth;
+    FloorPledgeFactory public pledgeFactory;
+    /// One pledge per supported collection. The second belongs to a project that cannot receive ETH.
+    FloorPledge[2] public pledges;
 
     MockNFT[3] public cols; // 0 and 1 are supported everywhere, 2 is supported nowhere
     Rejector public rejector;
@@ -188,7 +195,13 @@ contract SystemHandler is Test {
         for (uint256 i; i < 3; ++i) {
             cols[i] = new MockNFT();
         }
+        weth = new MockWETH();
+        pledgeFactory = new FloorPledgeFactory(treasury, IWETH(address(weth)));
         rejector = new Rejector();
+        vm.prank(proj);
+        pledges[0] = pledgeFactory.create(address(cols[0]), 7_000, 0);
+        vm.prank(address(rejector));
+        pledges[1] = pledgeFactory.create(address(cols[1]), 4_000, 0);
         burner = new Burner();
         reenterer = new Reenterer();
         royRevert = new RevertingReceiver();
@@ -250,6 +263,9 @@ contract SystemHandler is Test {
         for (uint256 i; i < others.length; ++i) {
             ethHolders.push(others[i]);
         }
+        ethHolders.push(address(weth));
+        ethHolders.push(address(pledges[0]));
+        ethHolders.push(address(pledges[1]));
         ethHolders.push(address(ticketRaffle.randomness()));
         ethHolders.push(address(lottery.randomness()));
     }
@@ -262,6 +278,7 @@ contract SystemHandler is Test {
             prediction.setCollectionSupport(col, true);
             games.setCollectionSupport(col, true);
             ticketRaffle.setCollectionSupport(col, true);
+            vault.setPlayersCollection(col, true);
             engine.configureBid(col, 1 ether, 3 ether, 1_000, 500, true);
             treasury.deposit{value: 30 ether}(col);
             pushOracle.pushFloor(col, 1 ether);
@@ -273,12 +290,14 @@ contract SystemHandler is Test {
         licenses.setTier(address(cols[0]), 0, 0.01 ether, 30 days, true);
         licenses.setTier(address(cols[1]), 1, 0.05 ether, 90 days, true);
         vm.stopPrank();
-        cols[0].setRoyalty(royEOA, 300);
+        // marketplace royalties of the first collection feed its pledge
+        cols[0].setRoyalty(address(pledges[0]), 300);
         cols[1].setRoyalty(address(royRevert), 500);
+        cols[2].setRoyalty(royEOA, 300);
     }
 
     function actionSelectors() external pure returns (bytes4[] memory s) {
-        s = new bytes4[](28);
+        s = new bytes4[](29);
         s[0] = this.mpOffer.selector;
         s[1] = this.mpAccept.selector;
         s[2] = this.mpCancel.selector;
@@ -307,6 +326,7 @@ contract SystemHandler is Test {
         s[25] = this.warp.selector;
         s[26] = this.washTrade.selector;
         s[27] = this.vDraw.selector;
+        s[28] = this.pledgeOp.selector;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -547,33 +567,57 @@ contract SystemHandler is Test {
 
     // ------------------------------------------------------------------ buyback engine
 
-    function engSell(uint256 s1, uint256 s2, uint256) external step {
+    function engSell(uint256 s1, uint256 s2, uint256 s3) external step {
         MockNFT c = cols[s1 % 2];
         (bool found, uint256 tokenId, address seller) = _ownedToken(c, s2);
         if (!found) return;
+        if (s3 % 2 == 0) {
+            vm.prank(seller);
+            try c.safeTransferFrom(seller, address(engine), tokenId, abi.encode(uint256(0))) {
+                _hit("engine.sell by sending");
+            } catch {}
+            return;
+        }
         vm.prank(seller);
         try engine.sell(address(c), tokenId, 0) {
             _hit("engine.sell");
         } catch {}
     }
 
+    function _highestBase(address c) private view returns (uint256 highest) {
+        highest = engine.currentBid(c);
+        (uint128 oldBase,,,,,) = engine.bids(c);
+        if (oldBase > highest) highest = oldBase;
+    }
+
+    /// An open bid cannot jump, so most tries stay within what is allowed.
+    function _reconfigure(address c, uint256 s2, uint256 s3) private {
+        uint256 base = _price(s3);
+        uint256 highest = _highestBase(c);
+        if (s3 % 4 != 0 && base > highest) base = highest;
+        bytes memory data = abi.encodeCall(
+            BuybackEngine.configureBid,
+            (
+                c,
+                uint128(base),
+                uint128(base * bound(s3 >> 200, 1, 40)),
+                uint16((s2 >> 8) % 10_001),
+                uint16((s2 >> 24) % 3_000),
+                (s2 >> 40) % 8 != 0
+            )
+        );
+        vm.prank(gov);
+        (bool ok,) = address(engine).call(data);
+        if (!ok) return;
+        if (base > highest) ghostViolation = "an open bid jumped";
+        _hit("engine.configureBid");
+    }
+
     function engAdmin(uint256 s1, uint256 s2, uint256 s3) external step {
         address c = address(cols[s1 % 2]);
         uint256 op = s2 % 4;
         if (op == 0) {
-            uint256 base = _price(s3);
-            uint256 max = base * bound(s3 >> 200, 1, 4);
-            vm.prank(gov);
-            try engine.configureBid(
-                c,
-                uint128(base),
-                uint128(max),
-                uint16((s2 >> 8) % 5_000),
-                uint16((s2 >> 24) % 3_000),
-                (s2 >> 40) % 8 != 0
-            ) {
-                _hit("engine.configureBid");
-            } catch {}
+            _reconfigure(c, s2, s3);
         } else if (op == 1) {
             vm.prank(gov);
             try engine.setFillCooldown(c, (s3 % 3) * 12 hours) {
@@ -593,6 +637,54 @@ contract SystemHandler is Test {
             vm.prank(gov);
             try treasury.allocate(c, un / 2) {
                 _hit("treasury.allocate");
+            } catch {}
+        }
+    }
+
+    // ------------------------------------------------------------------ pledges
+
+    function pledgeOp(uint256 s1, uint256 s2, uint256 s3) external step {
+        uint256 k = s1 % 2;
+        FloorPledge pledge = pledges[k];
+        address owner = pledge.project();
+        uint256 op = s2 % 8;
+        uint256 amount = bound(s3 >> 16, 1, 5 ether);
+        if (op < 2) {
+            vm.prank(_a(s3));
+            (bool ok,) = address(pledge).call{value: amount}("");
+            if (ok) _hit("pledge receives ETH");
+        } else if (op == 2) {
+            address from = _a(s3);
+            vm.startPrank(from);
+            weth.deposit{value: amount}();
+            weth.transfer(address(pledge), amount);
+            vm.stopPrank();
+            _hit("pledge receives WETH");
+        } else if (op < 5) {
+            vm.prank(_a(s3));
+            pledge.flush();
+            _hit("pledge.flush");
+        } else if (op == 5) {
+            uint256 before = pledge.pledgeBps();
+            vm.prank(owner);
+            try pledge.setPledge(uint16(s3 % 10_001)) {
+                if (pledge.pledgeBps() < before) ghostViolation = "a pledge fell without notice";
+                _hit("pledge.setPledge");
+            } catch {
+                if (s3 % 10_001 >= before) ghostViolation = "a pledge could not be raised";
+            }
+        } else if (op == 6) {
+            if (s3 % 8 != 0) return;
+            uint256 before = pledge.pledgeBps();
+            vm.prank(owner);
+            try pledge.lockPledge(uint40(block.timestamp + 1 + (s3 >> 8) % 60 days)) {
+                if (pledge.pledgeBps() != before) ghostViolation = "locking changed a pledge";
+                _hit("pledge.lockPledge");
+            } catch {}
+        } else {
+            vm.prank(owner);
+            try pledge.withdraw(payable(proj)) {
+                _hit("pledge.withdraw");
             } catch {}
         }
     }
@@ -1435,9 +1527,16 @@ contract SystemHandler is Test {
                 _hit("mp.setRoyaltyCap");
             } catch {}
         } else if (op == 2) {
-            address[5] memory receivers =
-                [royEOA, address(royRevert), address(burner), address(rejector), address(reenterer)];
-            MockNFT(c).setRoyalty(receivers[s3 % 5], uint96((s3 >> 8) % 2_001));
+            address[7] memory receivers = [
+                royEOA,
+                address(royRevert),
+                address(burner),
+                address(rejector),
+                address(reenterer),
+                address(pledges[0]),
+                address(pledges[1])
+            ];
+            MockNFT(c).setRoyalty(receivers[s3 % 7], uint96((s3 >> 8) % 2_001));
             _hit("nft.setRoyalty");
         } else if (op == 3) {
             address[3] memory recipients = [proj, address(rejector), address(reenterer)];
@@ -1617,6 +1716,7 @@ contract SystemHandler is Test {
         _checkGames();
         _checkTicketRaffle();
         _checkLottery();
+        _checkPledges();
         assertGe(address(prediction).balance, pmOwed(), "PredictionMarket cannot cover open claims");
         assertEq(address(engine).balance, 0, "engine holds ETH");
         assertEq(address(vault).balance, 0, "vault holds ETH");
@@ -1624,6 +1724,20 @@ contract SystemHandler is Test {
         assertEq(address(points).balance, 0, "points holds ETH");
         assertEq(address(licenses).balance, 0, "licence manager holds ETH");
         assertEq(address(salesOracle).balance + address(pushOracle).balance, 0, "an oracle holds ETH");
+    }
+
+    function _checkPledges() private view {
+        assertEq(address(weth).balance, weth.totalSupply(), "WETH is not backed");
+        for (uint256 k; k < 2; ++k) {
+            FloorPledge pledge = pledges[k];
+            assertGe(address(pledge).balance, pledge.owedToProject(), "a pledge cannot pay its project");
+            (uint256 toFloor, uint256 toProject) = pledge.pending();
+            assertEq(
+                toFloor + toProject,
+                address(pledge).balance + weth.balanceOf(address(pledge)),
+                "a pledge would leave something behind"
+            );
+        }
     }
 
     function _checkMarketplace() private view {
@@ -2045,6 +2159,22 @@ contract SystemHandler is Test {
             }
         }
         _must(points.freezeCount() == 0, "points stay frozen");
+        for (uint256 k; k < 2; ++k) {
+            FloorPledge pledge = pledges[k];
+            (uint256 toFloor,) = pledge.pending();
+            uint256 budget = treasury.budgetOf(address(cols[k]));
+            try pledge.flush() {}
+            catch {
+                _must(false, "a pledge cannot be flushed");
+            }
+            _must(treasury.budgetOf(address(cols[k])) == budget + toFloor, "a flush did not reach the floor");
+            if (pledge.owedToProject() != 0) {
+                vm.prank(pledge.project());
+                pledge.withdraw(payable(proj));
+            }
+            _must(address(pledge).balance == 0, "ETH left in a pledge");
+            _must(weth.balanceOf(address(pledge)) == 0, "WETH left in a pledge");
+        }
     }
 
     /// After everyone normal has left: no unfinished state, and nothing of theirs left in any contract.

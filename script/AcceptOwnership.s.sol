@@ -40,7 +40,8 @@ contract AcceptOwnership is Script {
             ".pushFloorOracle",
             ".randomness"
         ];
-        // collect the contracts that are waiting for `expected` to accept
+        // collect the contracts that are waiting for `expected` to accept; parts that were not deployed
+        // are the zero address and are skipped
         address[] memory targets = new address[](keys.length + 4);
         uint256 n;
         for (uint256 i; i < keys.length; ++i) {

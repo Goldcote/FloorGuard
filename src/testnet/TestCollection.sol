@@ -21,19 +21,14 @@ contract TestCollection is ERC721, ERC2981, Ownable {
 
     error MintLimit();
 
-    constructor(address owner_, address royaltyReceiver)
-        ERC721("FloorGuard Test Tiles", "TILE")
-        Ownable(owner_)
-    {
-        _setDefaultRoyalty(royaltyReceiver, 500);
-    }
+    constructor(address owner_) ERC721("FloorGuard Test Tiles", "TILE") Ownable(owner_) {}
 
     /// @notice Mint up to five free test tiles, ten per wallet.
     function mint(uint256 amount) external {
-        mintedBy[msg.sender] += amount;
-        if (amount == 0 || amount > MAX_PER_MINT || mintedBy[msg.sender] > MAX_PER_WALLET) {
+        if (amount == 0 || amount > MAX_PER_MINT || mintedBy[msg.sender] + amount > MAX_PER_WALLET) {
             revert MintLimit();
         }
+        mintedBy[msg.sender] += amount;
         uint256 next = totalSupply;
         totalSupply = next + amount;
         for (uint256 i = 1; i <= amount; ++i) {
@@ -41,8 +36,9 @@ contract TestCollection is ERC721, ERC2981, Ownable {
         }
     }
 
-    function setRoyaltyReceiver(address receiver) external onlyOwner {
-        _setDefaultRoyalty(receiver, 500);
+    /// @notice Where royalties go and how much, in basis points of the price.
+    function setRoyalty(address receiver, uint96 royaltyBps) external onlyOwner {
+        _setDefaultRoyalty(receiver, royaltyBps);
     }
 
     /// @notice Drawn on chain: a tile whose colours come from its number.
