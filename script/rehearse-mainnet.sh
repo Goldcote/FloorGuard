@@ -176,5 +176,9 @@ done
 as "$HOLDER" $NFT "safeTransferFrom(address,address,uint256,bytes)" "$HOLDER" "$ENGINE" "$ID" "$(cast abi-encode 'f(uint256)' 0)"
 [ "$(call $NFT "ownerOf(uint256)(address)" "$ID" | lower)" = "$(echo "$VAULT" | lower)" ]
 echo "   Milady #$ID was sold into it with one transaction and is locked in the vault"
+script script/CheckDeployment.s.sol
+if grep -q "NO DRAW YET\|NOT READY FOR MONEY" "$LOG/out"; then echo "the check found something" >&2; exit 1; fi
+[ "$(grep -c "besides the deployment: 0\|or by the deployer: 0\|by the owner since: 0" "$LOG/out")" = 3 ]
+echo "   All of that is daily business: the check still finds nothing the deployer or the owner did"
 
 say "The rehearsal went through. Nothing left this computer."

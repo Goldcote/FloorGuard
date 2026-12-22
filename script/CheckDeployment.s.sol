@@ -9,18 +9,19 @@ import {DeploymentBase} from "./DeploymentBase.sol";
 ///         was made from. If the endpoint refuses to search so many blocks at once, set LOG_RANGE to the
 ///         number it allows.
 ///
-///         It reverts if any contract has other code than this repository builds, points somewhere else than
-///         it should, or belongs to somebody else. It lists every permission that was given out since the
-///         deployment, and prints who holds which key, which only people can judge.
+///         It reverts if any contract was not built by this repository's code with the right arguments, points
+///         somewhere else than it should, or belongs to somebody else. It names everything that was done with
+///         the contracts and that a clean deployment does not do, and prints who holds which key, which only
+///         people can judge.
 ///
 ///         Run it again after the new owner has accepted and before any money goes in: until that moment the
 ///         deployer can still change things.
 contract CheckDeployment is DeploymentBase {
-    function run() external {
+    function run() external view {
         (Deployment memory d, address owner) = _read();
         check(d, owner);
         checkCode(d, owner);
-        console2.log("Every contract has this repository's code and points where it should. Owner:", owner);
+        console2.log("Built by this repository's code, and pointing where it should. Owner:", owner);
         _describe(d);
         (address[] memory owned, string[] memory names) = ownedContracts(d);
         uint256 waiting;
@@ -30,13 +31,17 @@ contract CheckDeployment is DeploymentBase {
             ++waiting;
             console2.log("  not accepted yet:", names[i], owned[i]);
         }
-        string[] memory found = extras(d, _events(d));
-        console2.log("Permissions given out since the deployment:", found.length);
-        for (uint256 i; i < found.length; ++i) {
-            console2.log("  ", found[i]);
-        }
+        Entry[] memory log = _events(d);
+        (string[] memory before, string[] memory since, string[] memory terms) = history(d, owner, log);
+        _list("Done by the deployer besides the deployment:", before);
+        _list("Terms of collections, set by their stewards or by the deployer:", terms);
+        _list("Done by the owner since:", since);
+        _describeQueue(d, log);
         if (waiting != 0) {
             console2.log("NOT READY FOR MONEY: the deployer can still change what has not been accepted.");
+        }
+        if (before.length != 0 && isRealNetwork(block.chainid)) {
+            console2.log("NOT READY FOR MONEY: the deployer did more than deploy. Deploy again.");
         }
     }
 }

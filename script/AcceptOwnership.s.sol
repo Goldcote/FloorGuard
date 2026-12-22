@@ -7,9 +7,9 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {DeploymentBase} from "./DeploymentBase.sol";
 
 /// @notice Finishes the handover started by Deploy. First it checks the contracts as they are on the chain:
-///         that each one has the code this repository builds, points where it should, is on its way to the
-///         right owner, and that the deployer gave nobody a permission that the deployment does not need.
-///         Then it accepts all of them.
+///         that each one was built by this repository's code with the right arguments, points where it should,
+///         is on its way to the right owner, and that the deployer did nothing with it that a clean
+///         deployment does not do. Then it accepts all of them.
 ///
 ///         It takes nothing from the deployer on trust but the facts it prints: who controls the protocol,
 ///         who the guardian is, who pays for the randomness. Whoever signs has to know that these are right.
@@ -29,13 +29,17 @@ contract AcceptOwnership is DeploymentBase {
         (Deployment memory d, address owner) = _read();
         check(d, owner);
         checkCode(d, owner);
-        string[] memory found = extras(d, _events(d));
-        for (uint256 i; i < found.length; ++i) {
-            console2.log("Unexpected:", found[i]);
+        (string[] memory before, string[] memory since, string[] memory terms) = history(d, owner, _events(d));
+        for (uint256 i; i < before.length; ++i) {
+            console2.log("Unexpected:", before[i]);
         }
-        require(found.length == 0, "the deployer gave out permissions the deployment does not need");
-        console2.log("Every contract has this repository's code and points where it should. Owner:", owner);
+        // on a test network the deployer may have opened a test collection, see script/SeedTestnet.s.sol
+        bool matters = isRealNetwork(block.chainid);
+        require(before.length == 0 || !matters, "the deployer did more than a clean deployment does");
+        console2.log("Built by this repository's code, and pointing where it should. Owner:", owner);
         _describe(d);
+        if (terms.length != 0) _list("  Look at these terms, the deployer may have set them:", terms);
+        if (since.length != 0) _list("  Done by the owner already:", since);
 
         address[] memory targets = waiting(d, owner);
         if (targets.length == 0) {

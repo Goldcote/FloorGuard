@@ -19,11 +19,11 @@ import {TicketRaffle} from "../src/TicketRaffle.sol";
 import {Lottery} from "../src/Lottery.sol";
 import {IPLicenseManager} from "../src/IPLicenseManager.sol";
 import {FloorPledgeFactory} from "../src/FloorPledgeFactory.sol";
-import {FloorSweeper, IFlashLender} from "../src/periphery/FloorSweeper.sol";
+import {FloorSweeper} from "../src/periphery/FloorSweeper.sol";
 import {SalesFloorOracle} from "../src/oracles/SalesFloorOracle.sol";
 import {PushFloorOracle} from "../src/oracles/PushFloorOracle.sol";
-import {ChainlinkVRFRandomness, IVRFCoordinatorV2Plus} from "../src/randomness/ChainlinkVRFRandomness.sol";
-import {IRandomnessProvider, IRandomnessConsumer, IWETH} from "../src/interfaces/IFloorGuard.sol";
+import {ChainlinkVRFRandomness} from "../src/randomness/ChainlinkVRFRandomness.sol";
+import {IRandomnessProvider} from "../src/interfaces/IFloorGuard.sol";
 import {MockRandomness} from "../test/mocks/MockRandomness.sol";
 import {MockWETH} from "../test/mocks/MockWETH.sol";
 
@@ -70,11 +70,16 @@ contract Deploy is DeploymentBase {
         (, address deployer,) = vm.readCallers();
         Deployment memory d;
         d.deployBlock = block.number;
+        d.deployer = deployer;
         d.governor = vm.envOr("OWNER", deployer);
         d.guardian = vm.envOr("GUARDIAN", d.governor);
         d.vrfCoordinator =
             local ? address(0) : vm.envOr("VRF_COORDINATOR", officialCoordinator(block.chainid));
         checkSafety(real, local, full, d.governor, timelockDelay, d.vrfCoordinator);
+        if (!local) {
+            d.vrfKeyHash = vm.envBytes32("VRF_KEY_HASH");
+            d.vrfSubscription = vm.envUint("VRF_SUB_ID");
+        }
 
         d.weth = _weth();
         d.lender = _lender();
@@ -83,11 +88,10 @@ contract Deploy is DeploymentBase {
             address[] memory controllers = new address[](1);
             controllers[0] = d.governor;
             d.timelockDelay = timelockDelay;
-            // at an address that proves these arguments, see `timelockAddress`
-            d.timelock = address(
-                new TimelockController{salt: bytes32(d.deployBlock)}(
-                    timelockDelay, controllers, controllers, address(0)
-                )
+            d.timelock = _make(
+                d,
+                type(TimelockController).creationCode,
+                abi.encode(timelockDelay, controllers, controllers, address(0))
             );
             owner = d.timelock;
         }
@@ -140,20 +144,37 @@ contract Deploy is DeploymentBase {
         if (!real) return;
         require(!full, "real network: PROFILE must be core");
         require(timelockDelay >= MIN_TIMELOCK, "real network: TIMELOCK_DELAY of at least 2 days required");
-        require(!isPlainKey(governor), "real network: OWNER must be a contract, such as a multisig");
+        require(!isOneKey(governor), "real network: OWNER must be a multisig");
     }
 
     // ------------------------------------------------------------------ deployment
 
+    /// @dev Builds a contract where `builtAt` says, through the factory that all networks share. It is called
+    ///      directly, because `new X{salt: ...}` in a script goes through it on some networks and not on others.
+    ///      Somebody who copies one of these transactions can only build the very same contract; the deployment
+    ///      then stops and has to be started again.
+    function _make(Deployment memory d, bytes memory code, bytes memory args) private returns (address at) {
+        at = builtAt(d.deployBlock, code, args);
+        (bool ok,) = CREATE2_FACTORY.call(abi.encodePacked(d.deployBlock, code, args));
+        require(ok && at.code.length != 0, "the factory did not build the contract");
+    }
+
     /// @dev What the floor needs: budgets, the bid, the vault with its daily draw, pledges, the sweeper. No
     ///      raffle, so until the owner names one, public auctions are the only way out of the vault.
     function _core(Deployment memory d, address deployer, address owner) private {
-        d.treasury = new Treasury(deployer);
-        d.salesOracle = new SalesFloorOracle(deployer);
-        d.vault = new Vault(deployer, d.treasury, d.salesOracle);
-        d.engine = new BuybackEngine(deployer, d.treasury, d.vault);
-        d.pledges = new FloorPledgeFactory(d.treasury, IWETH(d.weth));
-        d.sweeper = new FloorSweeper(address(d.engine), IWETH(d.weth), IFlashLender(d.lender));
+        bytes memory by = abi.encode(deployer);
+        d.treasury = Treasury(payable(_make(d, type(Treasury).creationCode, by)));
+        d.salesOracle = SalesFloorOracle(_make(d, type(SalesFloorOracle).creationCode, by));
+        d.vault = Vault(_make(d, type(Vault).creationCode, abi.encode(deployer, d.treasury, d.salesOracle)));
+        d.engine = BuybackEngine(
+            _make(d, type(BuybackEngine).creationCode, abi.encode(deployer, d.treasury, d.vault))
+        );
+        d.pledges = FloorPledgeFactory(
+            _make(d, type(FloorPledgeFactory).creationCode, abi.encode(d.treasury, d.weth))
+        );
+        d.sweeper = FloorSweeper(
+            payable(_make(d, type(FloorSweeper).creationCode, abi.encode(d.engine, d.weth, d.lender)))
+        );
         // One request a day, for the unlock draw. Each VRF adapter serves one consumer and must be added to
         // the VRF subscription.
         d.vaultRandomness = _randomness(d, owner, address(d.vault));
@@ -168,15 +189,24 @@ contract Deploy is DeploymentBase {
 
     /// @dev Everything that is optional. Each one adds to budgets or earns points.
     function _modules(Deployment memory d, address deployer, address owner) private {
-        d.points = new Points(deployer);
-        d.raffle = new VaultRaffle(deployer, d.points, address(d.vault), IRandomnessProvider(address(0)));
-        d.pushOracle = new PushFloorOracle(deployer);
-        d.marketplace = new Marketplace(deployer, d.treasury);
-        d.prediction = new PredictionMarket(deployer, d.treasury, d.pushOracle);
-        d.games = new Games(deployer, d.treasury, IRandomnessProvider(address(0)));
-        d.ticketRaffle = new TicketRaffle(deployer, d.treasury, IRandomnessProvider(address(0)));
-        d.licenses = new IPLicenseManager(deployer, d.vault, d.treasury);
-        d.lottery = new Lottery(deployer, d.treasury, IRandomnessProvider(address(0)));
+        bytes memory by = abi.encode(deployer);
+        bytes memory usual = abi.encode(deployer, d.treasury);
+        bytes memory drawing = abi.encode(deployer, d.treasury, address(0)); // randomness comes below
+        d.points = Points(_make(d, type(Points).creationCode, by));
+        d.raffle = VaultRaffle(
+            _make(d, type(VaultRaffle).creationCode, abi.encode(deployer, d.points, d.vault, address(0)))
+        );
+        d.pushOracle = PushFloorOracle(_make(d, type(PushFloorOracle).creationCode, by));
+        d.marketplace = Marketplace(_make(d, type(Marketplace).creationCode, usual));
+        d.prediction = PredictionMarket(
+            _make(d, type(PredictionMarket).creationCode, abi.encode(deployer, d.treasury, d.pushOracle))
+        );
+        d.games = Games(_make(d, type(Games).creationCode, drawing));
+        d.ticketRaffle = TicketRaffle(_make(d, type(TicketRaffle).creationCode, drawing));
+        d.licenses = IPLicenseManager(
+            _make(d, type(IPLicenseManager).creationCode, abi.encode(deployer, d.vault, d.treasury))
+        );
+        d.lottery = Lottery(_make(d, type(Lottery).creationCode, drawing));
 
         d.randomness = _randomness(d, owner, address(d.raffle));
         d.gamesRandomness = _randomness(d, owner, address(d.games));
@@ -229,14 +259,10 @@ contract Deploy is DeploymentBase {
             bool own = consumer == address(d.ticketRaffle) || consumer == address(d.lottery);
             return d.vaultRandomness == address(0) || own ? address(new MockRandomness()) : d.vaultRandomness;
         }
-        return address(
-            new ChainlinkVRFRandomness(
-                owner,
-                IVRFCoordinatorV2Plus(d.vrfCoordinator),
-                IRandomnessConsumer(consumer),
-                vm.envBytes32("VRF_KEY_HASH"),
-                vm.envUint("VRF_SUB_ID")
-            )
+        return _make(
+            d,
+            type(ChainlinkVRFRandomness).creationCode,
+            abi.encode(owner, d.vrfCoordinator, consumer, d.vrfKeyHash, d.vrfSubscription)
         );
     }
 }
