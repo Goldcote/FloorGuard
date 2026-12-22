@@ -88,6 +88,12 @@ contract does not say how many tokens exist, those that were sold stand in for t
   collector who also owns the contract. A team that buys from another wallet is missed. Two collections that change
   hands very often make up 590 of the 1,307 NFTs bought back, and 7.5 of the 55.9 ETH.
 - **Royalties are not income to a project alone.** Many recipients are splits between several people.
+- **Somebody else counted too.** [CoinPaprika](https://coinpaprika.com/education/nft-royalties/) read four days
+  of October 2026 and published what twelve collections paid. Eleven of them are single NFTs sold for ETH and in
+  this count too; for the same days seven of the eleven come out within half a point. The two differ most where many
+  sales are accepted offers, such as Blokyz (5.0% here, 2.5% there). Seaport writes two records for such a sale,
+  and only one of them names the fees. The 69 accepted offers for Blokyz and Cambria Islands in those days were
+  looked up: the royalty arrived in every one.
 
 ## Does a floor bid work with the collection?
 
