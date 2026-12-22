@@ -103,6 +103,9 @@ export function DemoScene() {
   const floorTag = useRef<HTMLDivElement>(null);
   const lastText = useRef(0);
   const [passed, setPassed] = useState(false);
+  // Until the scene has drawn once, nobody knows where its two labels belong.
+  const [drawn, setDrawn] = useState(false);
+  const placed = drawn ? undefined : ({ visibility: "hidden" } as const);
   const overview = demoReads.overview();
   const live = useMode() === "live";
   return (
@@ -115,18 +118,21 @@ export function DemoScene() {
           const now = performance.now();
           if (now - lastText.current < 250) return;
           lastText.current = now;
+          setDrawn(true);
           if (tag) tag.querySelector("b")!.textContent = bid.toFixed(4);
           if (tag) tag.querySelector("span")!.textContent = limited ? "ETH, all the budget holds" : capped ? "ETH, at its cap" : "ETH, climbing";
           if (floorTag.current) floorTag.current.querySelector("b")!.textContent = floor.toFixed(3);
           setPassed((was) => (was === bid >= floor ? was : bid >= floor));
         }}
       />
-      <div className="hero-tag bid" ref={bidTag} aria-hidden="true">
+      <div className="hero-tag bid" ref={bidTag} style={placed} aria-hidden="true">
         <i>demo bid</i>
         <b>–</b> <span>ETH, climbing</span>
       </div>
-      <div className="hero-tag floor" ref={floorTag} aria-hidden="true">
-        <i>the floor: last demo sales</i>
+      <div className="hero-tag floor" ref={floorTag} style={placed} aria-hidden="true">
+        <i>
+          demo floor<span className="hero-tag-more">: last sales</span>
+        </i>
         <b>–</b> <span>ETH</span>
       </div>
       <header className="lp-demo-head">

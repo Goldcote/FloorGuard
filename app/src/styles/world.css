@@ -2394,6 +2394,11 @@
     margin-top: 8px;
   }
 
+  /* the whole label would reach the climbing bid in the middle */
+  .hero-tag-more {
+    display: none;
+  }
+
   .hero-tag b {
     font-size: var(--fs-md);
   }
