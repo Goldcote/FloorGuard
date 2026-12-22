@@ -37,6 +37,8 @@ export type RoyaltyData = {
   sales: number;
   volumeEth: number;
   creatorEth: number;
+  /** What the listed projects bought back of their own collections, by hand. */
+  boughtBack: { collections: number; tokens: number; eth: number };
   collections: RoyaltyCollection[];
 };
 

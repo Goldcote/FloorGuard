@@ -11,9 +11,10 @@ on sales over 90 days, and how many of the collection's cheapest NFTs that money
 | Collections whose creators got anything | 4,068 |
 | 1 ETH or more | 68 |
 | 10 ETH or more | 12 |
+| Listed projects that bought back NFTs of their own | 24 of 93: 1,211 NFTs for 45.8 ETH |
 | Period | 22 September to 22 December 2026, Ethereum blocks 26,034,374 to 26,682,374 |
 
-Three things it shows:
+Four things it shows:
 
 - **Most old blue chips no longer earn from trading.** Sales that paid the creator: Pudgy Penguins 4%,
   Bored Ape Yacht Club 7%, Azuki 3%, Milady Maker 4%.
@@ -22,6 +23,9 @@ Three things it shows:
   traded. The 27 that were paid on 20% of their sales or fewer got 26 ETH on 14,721 ETH.
 - **For a mid-sized collection the sums matter.** All of Good Vibes Club's 12.60 ETH was worth 77 of its
   6,969 NFTs at each week's floor, Quirkies' 21.86 ETH 25 of 5,000, Normies' 17.59 ETH about 87 of 6,829.
+
+- **Some projects already buy their own floor, by hand.** In 24 of the 93 a wallet of the project bought more of
+  the collection on the market than it sold. One of them spent practically all of its royalties that way.
 
 It describes sales that happened. It is not a forecast and not advice, and no collection named here is
 connected with FloorGuard.
@@ -51,6 +55,10 @@ holds in another form; one run writes both.
   quarter of the week's median (mostly transfers between friends or one's own wallets). A week with
   fewer than three sales takes the floor of the week before.
 - **Floor NFTs** are each week's royalties divided by that week's floor, summed over the weeks.
+- **Bought back** is what a project's own wallets bought of its collection: the address that got the most of the
+  royalties, and the contract's owner. If they sold as many as they bought, or more, it counts as none. The
+  program prints the list. For 9 of the collections 204 of these purchases were looked up one by one: in each of
+  them the NFT ended in that wallet.
 
 **Listed** are collections whose creators got at least 0.25 ETH, and the 40 busiest by volume whose
 creators got anything at all. Left out: collections with fewer than 30 sales or a floor under 0.005 ETH,
@@ -69,6 +77,9 @@ something other than the NFTs.
   but they stop when the rewards do.
 - **An optional royalty can be misread.** An artist who is also a regular buyer or seller, or a
   marketplace that only works with four collections, ends up on the wrong side of the rules above.
+- **Why a wallet bought is not on the chain.** It may have been for the floor, for a giveaway or for a
+  collector who also owns the contract. A team that buys from another wallet is missed. Two collections that change
+  hands very often make up half of the NFTs bought back, and 7.5 of the 45.8 ETH.
 - **Royalties are not income to a project alone.** Many recipients are splits between several people.
 
 ## Does a floor bid work with the collection?

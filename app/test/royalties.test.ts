@@ -122,5 +122,9 @@ describe("the data", () => {
     expect(total((c) => c.sales)).toBeLessThanOrEqual(data.sales);
     expect(total((c) => c.volume)).toBeLessThanOrEqual(data.volumeEth);
     expect(total((c) => c.royalties.reduce((a, b) => a + b, 0))).toBeLessThanOrEqual(data.creatorEth);
+    expect(data.boughtBack.collections).toBeGreaterThan(0);
+    expect(data.boughtBack.collections).toBeLessThanOrEqual(collections.length);
+    expect(data.boughtBack.tokens).toBeLessThanOrEqual(total((c) => c.sales));
+    expect(data.boughtBack.eth).toBeLessThanOrEqual(total((c) => c.volume));
   });
 });

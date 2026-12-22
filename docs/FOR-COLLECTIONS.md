@@ -66,6 +66,22 @@ month the vault never learns a floor price, and what it holds stays there unless
 
 It buys the cheapest ones, whichever holder sells first. You cannot choose which, and you cannot choose from whom.
 
+## If you already buy your floor by hand
+
+You are in good company. In the 90 days we counted, 24 of the 93 projects bought back NFTs of their own collection, for
+46 ETH ([how that was counted](../research/royalties/README.md#what-is-counted)). This is what changes with a pledge:
+
+| | By hand | With a pledge |
+|---|---|---|
+| Who can check it | Whoever knows your wallet and follows it | Everybody: the share, each split, each NFT and its price |
+| What holders can count on | That you go on doing it | The share, until your 30 days' notice or the lock runs out |
+| Who gets to sell | Whoever you buy from | Whoever accepts the bid first |
+| Where the NFTs go | Into your wallet, and you can sell them again | Into the vault for 90 days at least, then to a public auction that pays for more |
+| The work | Somebody's, every week | A transaction now and then, which anyone may send |
+| What you give up | Nothing | Choosing when to buy, which NFT, and at what price |
+
+You can do both. A small pledge next to your own purchases is a way to try it.
+
 ## What you can change, and how fast
 
 | | |

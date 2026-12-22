@@ -220,10 +220,10 @@ def read_sales(path):
             rank = (seller != buyer, int(total))
             if key not in best or rank > best[key][0]:
                 fees = [(to.lower(), int(amount)) for to, amount in paid if to.lower() not in (seller, buyer)]
-                best[key] = (rank, block, seller != buyer, int(total) / 1e18, fees)
-    for (_, collection, _), (_, block, honest, price, fees) in best.items():
-        if honest:  # not sold to the seller's own address
-            yield collection, block, price, fees
+                best[key] = (rank, block, seller, buyer, int(total) / 1e18, fees)
+    for (_, collection, _), (_, block, seller, buyer, price, fees) in best.items():
+        if seller != buyer:  # not sold to the seller's own address
+            yield collection, block, seller, buyer, price, fees
 
 
 def marketplaces(per_collection, names):
@@ -241,6 +241,18 @@ def marketplaces(per_collection, names):
             if data["sales"] >= 30 and times >= 0.8 * data["sales"]:
                 creators.add(to)
     return {to for to, times in seen.items() if times >= 5 and to not in creators}
+
+
+def bought_back(data, owner):
+    """How many of its own NFTs a project bought on the market, and for how much. Its own wallets are the
+    address that got the most of the royalties and the contract's owner. If they sold as many as they
+    bought, or more, they were trading: that counts as none."""
+    own = {wallet for wallet in [*data["recipients"][:1], owner] if wallet}
+    bought = [data["bought"][wallet] for wallet in own if wallet in data["bought"]]
+    tokens = sum(times for times, _ in bought)
+    if tokens <= sum(data["sold"][wallet] for wallet in own):
+        return 0, 0.0
+    return tokens, sum(eth for _, eth in bought)
 
 
 def quantile(values, share):
@@ -266,13 +278,15 @@ def count(path, names):
     seconds_per_block = (meta["ts_head"] - meta["ts_start"]) / (meta["head"] - meta["start"])
     weeks = -(-(meta["ts_head"] - meta["ts_start"]) // WEEK)
     out = {}
-    for collection, block, price, fees in read_sales(path):
+    for collection, block, seller, buyer, price, fees in read_sales(path):
         data = out.setdefault(
             collection,
             {
                 "sales": 0,
                 "volume": 0.0,
                 "paid": collections.defaultdict(lambda: [0, 0.0]),
+                "bought": collections.defaultdict(lambda: [0, 0.0]),
+                "sold": collections.Counter(),
                 "prices": [[] for _ in range(weeks)],
                 "fees": [[] for _ in range(weeks)],
             },
@@ -282,6 +296,9 @@ def count(path, names):
         week = weeks - 1 - min(weeks - 1, int(ago // WEEK))
         data["sales"] += 1
         data["volume"] += price
+        data["bought"][buyer][0] += 1
+        data["bought"][buyer][1] += price
+        data["sold"][seller] += 1
         data["prices"][week].append(price)
         fees = [(to, amount / 1e18) for to, amount in fees if to not in OPENSEA_FEES]
         data["fees"][week].append((price, fees))
@@ -450,6 +467,12 @@ def build(args):
     chosen = {r["address"]: r for r in earning + busiest}
     chosen = sorted(chosen.values(), key=lambda r: (-r["creator_eth"], -r["volume_eth"]))
 
+    back = {r["name"]: bought_back(counted[r["address"]], names[r["address"]].get("owner", "").lower()) for r in chosen}
+    back = {name: own for name, own in sorted(back.items(), key=lambda x: -x[1][1]) if own[0]}
+    back_tokens, back_eth = (sum(column) for column in zip(*back.values())) if back else (0, 0.0)
+    print(f"{len(back)} of {len(chosen)} projects bought back their own: {back_tokens:,} NFTs for {back_eth:,.1f} ETH")
+    print("  " + ", ".join(f"{name} {tokens} for {eth:.2f}" for name, (tokens, eth) in back.items()))
+
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "collections.csv"), "w", newline="") as f:
         fields = list(chosen[0])
@@ -467,6 +490,7 @@ def build(args):
                 "sales": sum(c["sales"] for c in counted.values()),
                 "volumeEth": round(volume),
                 "creatorEth": round(creator, 1),
+                "boughtBack": {"collections": len(back), "tokens": back_tokens, "eth": round(back_eth, 1)},
                 "collections": [
                     {
                         "address": r["address"],

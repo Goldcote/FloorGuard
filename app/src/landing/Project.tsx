@@ -186,9 +186,14 @@ const COMPARED: readonly [string, string, string, string][] = [
 ];
 
 export function Compare() {
+  const data = useRoyalties();
   return (
     <section className="lp-section" aria-labelledby="compare-title">
-      <Head id="compare-title" eyebrow="What is different" title="Three ways to buy a floor." />
+      <Head id="compare-title" eyebrow="What is different" title="Three ways to buy a floor.">
+        {data
+          ? `Projects already do it by hand. In the same 90 days ${data.boughtBack.collections} of the ${data.collections.length} we looked at bought back NFTs of their own collection, for ${Math.round(data.boughtBack.eth)} ETH. This is what changes when it is a rule.`
+          : "Projects already do it by hand. This is what changes when it is a rule."}
+      </Head>
       <div className="table-wrap">
         <table className="lp-compare">
           <thead>

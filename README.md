@@ -71,6 +71,9 @@ their own NFTs at each week's floor:
 | Good Vibes Club | 12.60 ETH | 77 of 6,969 | Yes |
 | Blokyz | 12.50 ETH | 238 of 9,996 | After one step by the project |
 
+Some projects already spend them on their floor, by hand: in those 90 days 24 of the 93 we looked at bought back NFTs
+of their own collection, for 46 ETH. A pledge turns that into a rule that holders can check and rely on.
+
 These are past sales, not a forecast, and none of these collections is connected with FloorGuard. The demo has
 93 collections to look up. How it was counted, and how each contract was tried on a copy of Ethereum:
 [research/royalties](research/royalties/README.md).

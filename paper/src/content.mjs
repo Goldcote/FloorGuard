@@ -94,7 +94,8 @@ export const BLOCKS = [
   { t: 'h2', title: '2.1 What still flows' },
   { t: 'p', md: `The market is small. In the week to 19 December 2026 people bought NFTs for about $24 million on all networks, $10.5 million of it on Ethereum, according to CryptoSlam ([BigGo Finance](${L.biggo})). But royalties are still being paid in it. We counted the sales on Seaport, the exchange behind OpenSea, in the 90 days to 22 December: 853,325 sales for 39,718 ETH, in 8,807 collections. The creators of 4,068 were paid **460 ETH**.` },
   { t: 'p', md: `That money is unevenly spread. The old blue chips earn little from trading: creators were paid on 4% of the sales of Pudgy Penguins, on 7% of those of Bored Apes and on 3% of those of Azuki. A class of newer collections is paid on almost every sale, because their contracts only trade where royalties are honoured. Of the 93 collections we looked at one by one, 60 were paid on more than 80% of their sales. Those are the collections this paper is about. Section 10 says what their royalties would buy, and [research/royalties](${L.royalties}) how it was counted.` },
-  { t: 'h2', title: '2.2 Another answer to the same question' },
+  { t: 'h2', title: '2.2 Other answers to the same question' },
+  { t: 'p', md: `The oldest answer is the team’s own wallet. In those 90 days 24 of the 93 projects bought back NFTs of their own collection, for **46 ETH**. That lasts as long as somebody keeps doing it, the NFTs end up with the team, and holders have only its word. A pledge is the same act, made into a rule.` },
   { t: 'p', md: `Since September 2025 there has been another kind of machine that buys floors: a token whose trading fee pays for NFTs. PunkStrategy takes 10% of every trade of its token, buys the cheapest CryptoPunk with it, lists it again at a higher price, and spends what the sale brings on buying and burning the token ([Bankless](${L.punk})). NFTStrategy did the same for five more collections, with 1% of every trade going to their creators ([Bankless](${L.strategy})). The two ideas differ in where the money comes from and where it ends up:` },
   { t: 'table', widths: [0.24, 0.38, 0.38], head: ['', 'Strategy tokens', 'FloorGuard'], rows: [
     ['The money comes from', 'people trading the token', 'the collection’s own royalties'],
@@ -122,11 +123,11 @@ export const BLOCKS = [
   { t: 'h1', n: 3, title: 'The problem, stated precisely', newPage: false },
   { t: 'lead', md: 'A collection’s **floor** is the cheapest price at which anyone will sell a token. It matters beyond its own number: it sets the cost of joining a community, the collateral value of every token in it, and the mood of its holders. Three things push it down.' },
   { t: 'cards', cols: 3, items: [
-    ['Sellers compete, buyers don’t.', 'Somebody who wants out lists a little below the lowest price. Each time, that becomes the new reference. Offers to buy are thinner and quieter.'],
-    ['Venues paid for undercutting.', 'Point programmes rewarded listing at or below the floor, and volume at any price. Holders sold to each other to collect the rewards.'],
-    ['Royalties never come back as a bid.', 'Where creators are still paid, the money goes to a wallet. It may be well spent, but the market that earned it never sees it again.'],
+    ['Sellers compete, buyers don’t.', 'Whoever wants out lists just below the lowest price, and that is the new reference. Offers to buy are thinner and quieter.'],
+    ['Venues paid for undercutting.', 'Point programmes rewarded listing at or below the floor, and volume at any price. Holders sold to each other for the points.'],
+    ['Royalties rarely come back as a bid.', 'Where creators are still paid, the money goes to a wallet. Some teams buy back with it, when they like and for as long as they like.'],
   ] },
-  { t: 'p', md: '**What a protocol can and cannot do about it.** No contract can create demand for art people don’t want. What a contract *can* do is keep a promise about money: that a share of what a collection earns will be spent on its own cheapest tokens, by a rule everybody can read, and that nobody can take it back. That is the whole of FloorGuard’s claim. The rest of this paper is about doing it well, safely, and without pretending that it does more.' },
+  { t: 'p', md: '**What a contract can do about it.** It cannot create demand for art that nobody wants. It can keep a promise about money: that a share of what a collection earns buys its own cheapest tokens, by a rule everybody can read, and that nobody can take it back. That is all FloorGuard claims.' },
 
   // 4
   { t: 'h1', n: 4, title: 'Design principles', newPage: false },
@@ -135,12 +136,12 @@ export const BLOCKS = [
     ['Use money that already flows.', 'A royalty is paid today, on marketplaces that exist. Nobody has to change where they trade for the floor to get a buyer.'],
     ['Budgets never mix.', 'Each collection has its own. Its royalties buy its tokens and nobody else’s.'],
     ['Buy without being told the price.', 'A bid that climbs until somebody takes it cannot be misled by a price feed, because it reads none. (Section 6.)'],
-    ['Only time raises the bid.', 'Not money, not new terms, not the owner. Every serious finding against the bid was a way around this rule, before it was a rule. (Section 6.)'],
+    ['Only time raises the bid.', 'Not money, not new terms, not the owner. Every serious finding against the bid was a way around it. (Section 6.)'],
     ['Never bid money you don’t have.', 'A bid the budget cannot pay is not a bid. With little money, the budget is the bid.'],
     ['Give the owner little, and make it slow.', 'Nobody can take out a budget. What the owner can do waits at least two days in public. (Section 11.)'],
-    ['Anyone can keep it running.', 'Splitting a pledge, reading the day’s floor, asking for the draw, starting an auction: everybody may. A reference bot does it by itself.'],
+    ['Anyone can keep it running.', 'Splitting a pledge, reading the day’s floor, asking for the draw: everybody may. A reference bot does it by itself.'],
     ['Randomness you can check.', 'Every draw comes from Chainlink VRF, whose proofs are verified on-chain. (Section 9.)'],
-    ['No token today, no yield, no forecast.', `The protocol runs on ETH, and nothing presents returns. Whether it should ever have a token, such as the $FLOOR of the [v0.1 concept](${L.v01}), is an open question (section 13), not a plan.`],
+    ['No token today, no yield, no forecast.', `It runs on ETH and presents no returns. A token, like the [v0.1 concept](${L.v01})’s $FLOOR, is an open question (section 13).`],
     ['Publish what is wrong.', 'The reviews, the economics and the security notes are part of the product. So is the list of what nobody has checked.'],
   ] },
 

@@ -92,7 +92,9 @@ The market is small. In the week to 19 December 2026 people bought NFTs for abou
 
 That money is unevenly spread. The old blue chips earn little from trading: creators were paid on 4% of the sales of Pudgy Penguins, on 7% of those of Bored Apes and on 3% of those of Azuki. A class of newer collections is paid on almost every sale, because their contracts only trade where royalties are honoured. Of the 93 collections we looked at one by one, 60 were paid on more than 80% of their sales. Those are the collections this paper is about. Section 10 says what their royalties would buy, and [research/royalties](../research/royalties/README.md) how it was counted.
 
-### 2.2 Another answer to the same question
+### 2.2 Other answers to the same question
+
+The oldest answer is the team’s own wallet. In those 90 days 24 of the 93 projects bought back NFTs of their own collection, for **46 ETH**. That lasts as long as somebody keeps doing it, the NFTs end up with the team, and holders have only its word. A pledge is the same act, made into a rule.
 
 Since September 2025 there has been another kind of machine that buys floors: a token whose trading fee pays for NFTs. PunkStrategy takes 10% of every trade of its token, buys the cheapest CryptoPunk with it, lists it again at a higher price, and spends what the sale brings on buying and burning the token ([Bankless](https://www.bankless.com/read/punkstrategy-buys-cryptopunks)). NFTStrategy did the same for five more collections, with 1% of every trade going to their creators ([Bankless](https://www.bankless.com/read/nftstrategy-extending-punkstrategy)). The two ideas differ in where the money comes from and where it ends up:
 
@@ -125,11 +127,11 @@ FloorGuard began as a [2024 article](https://x.com/captainPURU/status/1825613065
 
 A collection’s **floor** is the cheapest price at which anyone will sell a token. It matters beyond its own number: it sets the cost of joining a community, the collateral value of every token in it, and the mood of its holders. Three things push it down.
 
-- **Sellers compete, buyers don’t.** Somebody who wants out lists a little below the lowest price. Each time, that becomes the new reference. Offers to buy are thinner and quieter.
-- **Venues paid for undercutting.** Point programmes rewarded listing at or below the floor, and volume at any price. Holders sold to each other to collect the rewards.
-- **Royalties never come back as a bid.** Where creators are still paid, the money goes to a wallet. It may be well spent, but the market that earned it never sees it again.
+- **Sellers compete, buyers don’t.** Whoever wants out lists just below the lowest price, and that is the new reference. Offers to buy are thinner and quieter.
+- **Venues paid for undercutting.** Point programmes rewarded listing at or below the floor, and volume at any price. Holders sold to each other for the points.
+- **Royalties rarely come back as a bid.** Where creators are still paid, the money goes to a wallet. Some teams buy back with it, when they like and for as long as they like.
 
-**What a protocol can and cannot do about it.** No contract can create demand for art people don’t want. What a contract *can* do is keep a promise about money: that a share of what a collection earns will be spent on its own cheapest tokens, by a rule everybody can read, and that nobody can take it back. That is the whole of FloorGuard’s claim. The rest of this paper is about doing it well, safely, and without pretending that it does more.
+**What a contract can do about it.** It cannot create demand for art that nobody wants. It can keep a promise about money: that a share of what a collection earns buys its own cheapest tokens, by a rule everybody can read, and that nobody can take it back. That is all FloorGuard claims.
 
 ## 4. Design principles
 
@@ -138,12 +140,12 @@ Few of these were obvious at the start. Most were learned from reviews that brok
 1. **Use money that already flows.** A royalty is paid today, on marketplaces that exist. Nobody has to change where they trade for the floor to get a buyer.
 2. **Budgets never mix.** Each collection has its own. Its royalties buy its tokens and nobody else’s.
 3. **Buy without being told the price.** A bid that climbs until somebody takes it cannot be misled by a price feed, because it reads none. (Section 6.)
-4. **Only time raises the bid.** Not money, not new terms, not the owner. Every serious finding against the bid was a way around this rule, before it was a rule. (Section 6.)
+4. **Only time raises the bid.** Not money, not new terms, not the owner. Every serious finding against the bid was a way around it. (Section 6.)
 5. **Never bid money you don’t have.** A bid the budget cannot pay is not a bid. With little money, the budget is the bid.
 6. **Give the owner little, and make it slow.** Nobody can take out a budget. What the owner can do waits at least two days in public. (Section 11.)
-7. **Anyone can keep it running.** Splitting a pledge, reading the day’s floor, asking for the draw, starting an auction: everybody may. A reference bot does it by itself.
+7. **Anyone can keep it running.** Splitting a pledge, reading the day’s floor, asking for the draw: everybody may. A reference bot does it by itself.
 8. **Randomness you can check.** Every draw comes from Chainlink VRF, whose proofs are verified on-chain. (Section 9.)
-9. **No token today, no yield, no forecast.** The protocol runs on ETH, and nothing presents returns. Whether it should ever have a token, such as the \$FLOOR of the [v0.1 concept](WHITEPAPER-v0.1.md), is an open question (section 13), not a plan.
+9. **No token today, no yield, no forecast.** It runs on ETH and presents no returns. A token, like the [v0.1 concept](WHITEPAPER-v0.1.md)’s \$FLOOR, is an open question (section 13).
 10. **Publish what is wrong.** The reviews, the economics and the security notes are part of the product. So is the list of what nobody has checked.
 
 ---
