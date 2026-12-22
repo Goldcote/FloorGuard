@@ -23,7 +23,7 @@ import { readFloorBid, readPledges, type FloorBid, type Pledge as PledgeInfo, ty
 import { href } from "../routes";
 import { single, useTx } from "../tx";
 import { ActionButton, Addr, Badge, Empty, Field, PageHead, Panel, QueryView } from "../ui";
-import { afterNewTerms, ENGINE, secondsToBase } from "../viz/curves";
+import { afterNewTerms, ENGINE, secondsToBase, secondsToRecover } from "../viz/curves";
 import { ShareSlider } from "../viz/floorCheck";
 import { LiveDot, TokenTile } from "../viz/parts";
 
@@ -118,6 +118,15 @@ function baseToKeep(bid: FloorBid): bigint {
 }
 
 /** Open the collection's bid, or change an open one. For whoever owns the NFT contract. */
+/** How many tokens these terms can buy at one price: what a project has to weigh against the royalties it expects. */
+function paceText(rise: bigint, drop: bigint): string {
+  const back = secondsToRecover(Number(rise), Number(drop));
+  if (back === undefined) return "Without a daily climb every sale lowers the bid for good.";
+  if (back === 0) return "Without a drop the whole budget can be spent at one price, in one go.";
+  const perWeek = (7 * 86_400) / back;
+  return `After a sale it needs ${duration(back)} to climb back to the same price, so it buys ${perWeek < 1.5 ? (perWeek < 1 ? "less than one token" : "about one token") : `about ${Math.round(perWeek)} tokens`} a week at one price, however much money there is. If your royalties pay for more, let it climb faster or drop less.`;
+}
+
 function BidForm({ collection, bid }: { collection: Address; bid: FloorBid }) {
   const { deployment: d } = useProtocol();
   const { run } = useTx();
@@ -164,6 +173,7 @@ function BidForm({ collection, bid }: { collection: Address; bid: FloorBid }) {
     void run(opened ? "Change the floor bid" : "Open the floor bid", single(opened ? "Set the bid" : "Open the bid", configureBidCall(d, collection, terms)), [
       climb,
       `From there it climbs by ${bps(rise)} of ${eth(base, 4)} ETH a day, up to ${eth(cap, 4)} ETH and never more. Each time someone sells into it, it drops ${bps(drop)} and climbs again.`,
+      paceText(rise, drop),
       "Anyone who holds a token of this collection can sell into it at any moment.",
       `It is paid from this collection's own budget and no other${opened || bid.budget > 0n ? "" : ", and buys nothing until money reaches that budget"}.`,
       "You can change or pause it later.",
@@ -186,6 +196,7 @@ function BidForm({ collection, bid }: { collection: Address; bid: FloorBid }) {
         </Field>
       </div>
       {climb && !problem && <p className={again ? "small warn-text" : "muted small"}>{climb}</p>}
+      {rise !== undefined && drop !== undefined && !problem && <p className={drop === 0n ? "small warn-text" : "muted small"}>{paceText(rise, drop)}</p>}
       <ActionButton onClick={submit} blocked={problem}>
         {opened ? "Change the bid" : "Open the floor bid"}
       </ActionButton>

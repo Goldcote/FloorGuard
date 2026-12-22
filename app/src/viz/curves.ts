@@ -67,6 +67,16 @@ export function bidAt(c: BidConfig, now: number): bigint {
   return price > c.maxPrice ? c.maxPrice : price;
 }
 
+/**
+ * Seconds until a bid that has just bought is back at the price it paid. It says how many tokens the terms
+ * can buy at one price, however much money there is. Undefined: never, every sale lowers it for good.
+ */
+export function secondsToRecover(growthBpsPerDay: number, stepDownBps: number): number | undefined {
+  if (stepDownBps === 0) return 0;
+  if (growthBpsPerDay === 0) return undefined;
+  return Math.ceil((stepDownBps * 10_000 * DAY) / ((10_000 - stepDownBps) * growthBpsPerDay));
+}
+
 /** `BuybackEngine.currentBid`: the climb, limited by what the collection's budget can pay. */
 export function payableBid(curve: bigint, budget: bigint): bigint {
   return curve < budget ? curve : budget;

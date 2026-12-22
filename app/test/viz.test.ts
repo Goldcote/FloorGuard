@@ -29,6 +29,7 @@ import {
   saleSplit,
   scale,
   secondsToBase,
+  secondsToRecover,
   ticks,
   timeLock,
   toEth,
@@ -84,6 +85,18 @@ describe("the bid curve", () => {
     expect(secondsToBase(ENGINE.MIN_PRICE, ETH)).toBe(13 * 6 * HOUR + 4_768);
     // a climb that begins at its base has no fast part
     expect(secondsToBase(ETH, ETH)).toBe(0);
+  });
+
+  it("says how long it takes to get back to the price of the last sale", () => {
+    // the usual terms: a drop of 15% and a climb of 10% of the new base a day, a little over one and three quarter days
+    const back = secondsToRecover(1_000, 1_500)!;
+    expect(back).toBe(Math.ceil((DAY * 30) / 17));
+    const afterSale: BidConfig = { ...config, maxPrice: 2n * ETH, basePrice: parseEther("0.85"), fromPrice: parseEther("0.85"), lastReset: 0 };
+    expect(bidAt(afterSale, back)).toBeGreaterThanOrEqual(ETH);
+    expect(bidAt(afterSale, back - 60)).toBeLessThan(ETH);
+    expect(secondsToRecover(5_000, 500)).toBe(9_095); // steep and shallow: two and a half hours
+    expect(secondsToRecover(1_000, 0)).toBe(0); // no drop: at the same price at once
+    expect(secondsToRecover(0, 1_500)).toBeUndefined(); // no climb: never
   });
 
   it("climbs slowly from the base and stops at the cap", () => {
