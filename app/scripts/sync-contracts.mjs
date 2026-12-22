@@ -35,11 +35,17 @@ const CONTRACTS = {
   ipLicenseManagerAbi: "IPLicenseManager",
   salesFloorOracleAbi: "SalesFloorOracle",
   pushFloorOracleAbi: "PushFloorOracle",
+  floorPledgeAbi: "FloorPledge",
+  floorPledgeFactoryAbi: "FloorPledgeFactory",
+  floorSweeperAbi: "FloorSweeper",
+  testCollectionAbi: "TestCollection",
   erc721Abi: "ERC721",
   mockRandomnessAbi: "MockRandomness",
 };
 
-// Keys written by script/Deploy.s.sol. `demoCollection` is optional (script/SeedLocal.s.sol).
+// Keys written by script/Deploy.s.sol. A part that was not deployed (PROFILE=core leaves out the
+// marketplace and everything in "Play") is the zero address; the app hides its pages.
+// `demoCollection` is optional (script/SeedLocal.s.sol, script/SeedTestnet.s.sol).
 const REQUIRED_KEYS = [
   "treasury",
   "marketplace",
@@ -59,6 +65,9 @@ const REQUIRED_KEYS = [
   "vaultRandomness",
   "ticketRaffleRandomness",
   "lotteryRandomness",
+  "floorPledgeFactory",
+  "floorSweeper",
+  "weth",
   "owner",
 ];
 const OPTIONAL_KEYS = ["demoCollection"];

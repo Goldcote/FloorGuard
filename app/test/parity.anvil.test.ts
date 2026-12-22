@@ -9,7 +9,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEther, type Address } from "viem";
 import { DEMO_COLLECTION, DEMO_DEPLOYMENT as demo, DEMO_USER, demoBidFills, demoReads, demoWithholdRandomness, demoWrite, resetDemo } from "../src/demo/sim";
-import { buybackEngineAbi, erc721Abi, gamesAbi, treasuryAbi } from "../src/generated/abis";
+import { buybackEngineAbi, erc721Abi, gamesAbi, testCollectionAbi, treasuryAbi } from "../src/generated/abis";
 import {
   acceptOfferCall,
   approveCall,
@@ -28,7 +28,7 @@ import {
 } from "../src/lib/calls";
 import { depositSpreadBps, housePoints, previewDeposit, quietDeposit, readHouse, readHouseEvents, redeemSpreadBps } from "../src/lib/house";
 import { gameLimits, maxGameWager, readBetProof, readDrawProof, readExpectedProceeds, readFloorBid, readGames, readHoldings, readLottery, readPoints, readUserBets, type GameBet } from "../src/lib/reads";
-import { client, DAY, deployment, gained, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
+import { client, DAY, deployment, gained, openBid, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
 
 if (!ready) console.warn("SKIPPED: needs anvil on 127.0.0.1:8545 with Deploy.s.sol and SeedLocal.s.sol run, and `npm run sync`.");
 
@@ -66,6 +66,8 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
   beforeAll(async () => {
     [owner, seller, buyer, user] = await client.getAddresses();
     outer = await client.snapshot();
+    // the demo's marketplace sales carry no royalty; the seed's go to the collection's pledge
+    await send(owner, raw(collection, testCollectionAbi, "setRoyalty", [owner, 0n]));
     // the demo's settings: a tenth of every fee goes to the project
     await send(owner, raw(d.treasury, treasuryAbi, "setProjectShare", [collection, project, 1_000]));
   });
@@ -147,7 +149,7 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
     // the demo's curve on the chain: the same base, cap and growth, and its 15% step
     const { start } = sim;
     let lastReset = await timeOf(
-      await send(owner, raw(d.buybackEngine, buybackEngineAbi, "configureBid", [collection, start.basePrice, start.maxPrice, start.growthBpsPerDay, start.stepDownBps, true])),
+      await openBid(owner, d.buybackEngine, collection, start.basePrice, start.maxPrice, start.growthBpsPerDay, start.stepDownBps),
     );
     expect(await readFloorBid(client, d, collection)).toMatchObject({ budget: start.budget, basePrice: start.basePrice, minBid: start.minBid, stepDownBps: 1_500 });
     const chain = [];

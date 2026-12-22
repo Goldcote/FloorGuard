@@ -1,9 +1,9 @@
 // Shared by the tests that run against a local anvil chain (anvil.test.ts, parity.anvil.test.ts):
 // the client, the deployment, and the way src/tx.tsx sends a transaction.
-import { createTestClient, http, publicActions, walletActions, type Abi, type Address, type TransactionReceipt } from "viem";
+import { createTestClient, encodeAbiParameters, http, keccak256, publicActions, walletActions, type Abi, type Address, type Hex, type TransactionReceipt } from "viem";
 import { anvil } from "viem/chains";
 import { expect } from "vitest";
-import { errorsAbi } from "../src/generated/abis";
+import { buybackEngineAbi, errorsAbi } from "../src/generated/abis";
 import { deployments } from "../src/deployments";
 import type { Call } from "../src/lib/calls";
 import { decodeError, type DecodedError } from "../src/lib/errors";
@@ -77,6 +77,33 @@ export async function warpTo(timestamp: number) {
 
 export async function timeOf(receipt: TransactionReceipt): Promise<number> {
   return Number((await client.getBlock({ blockNumber: receipt.blockNumber })).timestamp);
+}
+
+/** Storage slot of `mapping(address => ...)` number `slot` of a contract, for `collection`. */
+const slotFor = (collection: Address, slot: bigint): bigint =>
+  BigInt(keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [collection, slot])));
+const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}`;
+
+/**
+ * Open a collection's bid at any price, as if it had never been open. On the chain an open bid cannot
+ * be raised by hand, so tests that need another price than the seed's put the engine back first.
+ */
+export async function openBid(owner: Address, engine: Address, collection: Address, base: bigint, max: bigint, growth: number, stepDown: number) {
+  const BIDS = 4n;
+  const OPENS_AT = 9n;
+  const bid = slotFor(collection, BIDS);
+  await client.setStorageAt({ address: engine, index: word(bid), value: word(0n) });
+  await client.setStorageAt({ address: engine, index: word(bid + 1n), value: word(0n) });
+  const receipt = await send(owner, raw(engine, buybackEngineAbi, "configureBid", [collection, base, max, growth, stepDown, true]));
+  // the money was there first, so the engine made it wait a day; these tests are not about that
+  await client.setStorageAt({ address: engine, index: word(slotFor(collection, OPENS_AT)), value: word(0n) });
+  return receipt;
+}
+
+/** Start a new release week for a collection without moving the clock the other tests rely on. */
+export async function newReleaseWeek(vault: Address, collection: Address) {
+  const RELEASE_WINDOWS = 20n;
+  await client.setStorageAt({ address: vault, index: word(slotFor(collection, RELEASE_WINDOWS)), value: word(0n) });
 }
 
 /** ETH an account gained over a transaction it sent itself, the gas it paid added back. */

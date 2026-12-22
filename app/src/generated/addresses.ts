@@ -21,6 +21,9 @@ export type Deployment = {
   vaultRandomness: Address;
   ticketRaffleRandomness: Address;
   lotteryRandomness: Address;
+  floorPledgeFactory: Address;
+  floorSweeper: Address;
+  weth: Address;
   owner: Address;
   demoCollection?: Address;
 };

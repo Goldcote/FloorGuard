@@ -24,6 +24,7 @@ import {
   predictionMarketAbi,
   pushFloorOracleAbi,
   salesFloorOracleAbi,
+  testCollectionAbi,
   ticketRaffleAbi,
   treasuryAbi,
   vaultAbi,
@@ -134,7 +135,7 @@ import {
 import { bidState } from "../src/viz/charts";
 import { auctionPriceAt, baseAfterFill, bidAt, drawChanceBps, payableBid, releaseCap, requiredFloorBps, saleSplit, unlockPrice, VAULT } from "../src/viz/curves";
 import { readSalesFloors } from "../src/viz/data";
-import { client, DAY, deployment, gained, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
+import { client, DAY, deployment, gained, newReleaseWeek, openBid, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
 
 if (!ready) {
   console.warn("SKIPPED: needs anvil on 127.0.0.1:8545 with Deploy.s.sol and SeedLocal.s.sol run, and `npm run sync`.");
@@ -182,6 +183,9 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
   beforeAll(async () => {
     [owner, seller, buyer, other] = await client.getAddresses();
     snapshot = await client.snapshot();
+    // The seed sends the collection's royalties to its pledge. The marketplace numbers below are
+    // without a royalty; test/pledge.anvil.test.ts covers the pledge.
+    await send(owner, raw(collection, testCollectionAbi, "setRoyalty", [owner, 0n]));
   });
 
   afterAll(async () => {
@@ -556,7 +560,9 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       const engine = (functionName: string, args: readonly unknown[]) => raw(d.buybackEngine, buybackEngineAbi, functionName, args);
       const donate = (amount: bigint) => send(buyer, raw(d.treasury, treasuryAbi, "deposit", [collection], amount));
       // The owner sets the curve far above what the budget holds.
-      let configured = await timeOf(await send(owner, engine("configureBid", [collection, 10n * ETH, 20n * ETH, 1_000, 500, true])));
+      // Raising an open bid by hand is refused, whoever asks.
+      expect(await revertOf(owner, engine("configureBid", [collection, 10n * ETH, 20n * ETH, 1_000, 500, true]))).toMatchObject({ name: "BidCannotJump" });
+      let configured = await timeOf(await openBid(owner, d.buybackEngine, collection, 10n * ETH, 20n * ETH, 1_000, 500));
       let bid = await readFloorBid(client, d, collection);
       expect(bid).toMatchObject({
         basePrice: 10n * ETH,
@@ -646,7 +652,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       await isolated(async () => {
         // a base from which the curve needs five minutes to pass the budget
         const base = after.budget - (after.budget * 1_000n * 300n) / (BPS * BigInt(DAY));
-        const configured = await timeOf(await send(owner, raw(d.buybackEngine, buybackEngineAbi, "configureBid", [collection, base, 20n * ETH, 1_000, 500, true])));
+        const configured = await timeOf(await openBid(owner, d.buybackEngine, collection, base, 20n * ETH, 1_000, 500));
         expect((await readFloorBid(client, d, collection)).curvePrice).toBeLessThan(after.budget);
         const donation = { ...raw(d.treasury, treasuryAbi, "deposit", [collection], parseEther("0.01")), account: buyer };
         const estimate = await client.estimateContractGas(donation);
@@ -1157,8 +1163,11 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       await warpTo(started + 5 * DAY - 1);
       expect(await revertOf(seller, startAuctionCall(d, 1n))).toMatchObject({ name: "AuctionRunning" });
       await warpTo(started + 5 * DAY);
-      // Anyone may restart it now, but only on a fresh floor: the last sale is six days old.
-      expect(await revertOf(seller, startAuctionCall(d, 1n))).toMatchObject({ name: "StaleOracle" });
+      // Anyone may restart it now. The last sale is six days old, too old for the Vault: the reserve
+      // would be the unlock price, 130% of what the vault paid.
+      const paidFor1 = (await readHoldings(client, d)).holdings.find((h) => h.id === 1n)!.purchasePrice;
+      expect(await client.readContract({ address: d.vault, abi: vaultAbi, functionName: "auctionTerms", args: [1n] })).toMatchObject([expect.any(BigInt), (paidFor1 * 13_000n) / BPS]);
+      await client.simulateContract({ ...startAuctionCall(d, 1n), account: seller });
       await recordSales(3n * ETH, 4);
       expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: true, price: 3n * ETH });
       let restarted = await timeOf(await send(seller, startAuctionCall(d, 1n)));
@@ -1171,15 +1180,16 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       expect((await readHoldings(client, d)).holdings[0]).toMatchObject({ status: HoldingStatus.Unlocked, unlockedAt: cancelled, auction: undefined });
       expect(await revertOf(seller, startAuctionCall(d, 1n))).toMatchObject({ name: "GovernanceWindowOpen", args: [BigInt(cancelled + 30 * DAY)] });
 
-      // An auction at prices the owner chose: only the owner can restart it.
-      restarted = await timeOf(await send(owner, vault("startAuctionWithPrices", [1n, 5n * ETH, 4n * ETH])));
-      expect(await auction(1n)).toEqual({ startPrice: 5n * ETH, endPrice: 4n * ETH, startTime: restarted, currentPrice: 5n * ETH, atReserve: false, ownerPriced: true });
+      // An exit auction: the owner chooses how far the price may fall, not where it opens, and only the
+      // owner can restart it. It opens at 48 ETH like the last one and may fall to 36.
+      restarted = await timeOf(await send(owner, vault("startExitAuction", [1n, 36n * ETH])));
+      expect(await auction(1n)).toEqual({ startPrice: 48n * ETH, endPrice: 36n * ETH, startTime: restarted, currentPrice: 48n * ETH, atReserve: false, ownerPriced: true });
       expect(await vaultRead("isOwnerPriced", 1n)).toBe(true);
-      expect(auctionReachesReserveAt(await auction(1n), DAY)).toBe(restarted + (2 * DAY) / 5); // 5 -> 4 is two fifths of the first day's 2.5 drop
-      await warpTo(restarted + (2 * DAY) / 5 - 1);
+      expect(auctionReachesReserveAt(await auction(1n), DAY)).toBe(restarted + DAY / 2); // 48 -> 36 is half of the first day's 24 drop
+      await warpTo(restarted + DAY / 2 - 1);
       expect((await auction(1n)).atReserve).toBe(false);
-      await warpTo(restarted + (2 * DAY) / 5);
-      expect(await auction(1n)).toMatchObject({ atReserve: true, currentPrice: 4n * ETH, ownerPriced: true });
+      await warpTo(restarted + DAY / 2);
+      expect(await auction(1n)).toMatchObject({ atReserve: true, currentPrice: 36n * ETH, ownerPriced: true });
       // The rest at the reserve counts from the end of the half-life in which the price got there:
       // not even the owner can restart before that plus a day.
       expect(auctionRestartableAt(await auction(1n), DAY, DAY)).toBe(restarted + 2 * DAY);
@@ -1207,7 +1217,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       let vs = await readHoldings(client, d);
       expect(vs.draw).toEqual({ randomness: d.vaultRandomness, requestedAt: 0, pending: false, requestId: 0n, seedRequestedAt: 0, seedArrivedAt: 0 });
       // two held (#1 on auction, #2): 5% of that is nothing, so the cap is one a week
-      expect(vs.collections[collection.toLowerCase()]).toEqual({ median: undefined, samples: 0, lastSampleSlot: 0, allowance: 1, held: 2, window: { start: 0, cap: 0, used: 0 } });
+      expect(vs.collections[collection.toLowerCase()]).toEqual({ median: undefined, samples: 0, lastSampleSlot: 0, allowance: 1, held: 2, window: { start: expect.any(Number), cap: 1, used: 1 } }); // the governance unlock counted
       expect(unlockDrawState(vs.draw, second.acquiredAt)).toEqual({ live: false, inFlight: false, nextAt: 0 });
 
       // The ramps are the contract's, to the basis point.
@@ -1340,7 +1350,10 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     await send(seller, approveCall(collection, d.buybackEngine, 4n));
     await send(seller, sellCall(d, collection, 4n, withSlippage((await readFloorBid(client, d, collection)).currentBid, 100n)));
     await send(owner, sellCall(d, collection, 5n, withSlippage((await readFloorBid(client, d, collection)).currentBid, 100n)));
+    // Even the owner can let only one a week out of a small vault, and #1 went this week.
+    expect(await revertOf(owner, vault("governanceUnlock", [2n]))).toMatchObject({ name: "ReleaseCapReached" });
     for (const id of [2n, 3n]) {
+      await newReleaseWeek(d.vault, collection);
       await send(owner, vault("governanceUnlock", [id]));
       await send(owner, vault("sendToRaffle", [id]));
     }

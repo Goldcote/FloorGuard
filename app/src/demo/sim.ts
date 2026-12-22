@@ -50,6 +50,9 @@ export const DEMO_DEPLOYMENT: Deployment = {
   vaultRandomness: addr(0x10e),
   ticketRaffleRandomness: addr(0x10e),
   lotteryRandomness: addr(0x10e),
+  floorPledgeFactory: addr(0x110),
+  floorSweeper: addr(0x111),
+  weth: addr(0x112),
   owner: addr(0x10f),
   demoCollection: DEMO_COLLECTION,
 };
