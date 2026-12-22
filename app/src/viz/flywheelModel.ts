@@ -1,14 +1,19 @@
-// The explainer's own little model of the flywheel, used by the landing page's interactive diagram.
-// It follows the contracts' rules (2% marketplace fee, half of the 2% games edge, a curve that rises and steps
-// down, a bid that is never more than the budget can pay, a curve that restarts when money reaches a
-// budget that could not cover it, the moving lock: a daily draw from 90 days with a chance that rises
-// with age, and a floor that must reach a multiple of the price paid falling from 130% to 100% over
-// the year; an auction opening at 16 times its reserve and halving daily). It leaves out the 30-day
-// median (the floor here is the median), the weekly release cap and the players' share.
+// The explainer's own little model of the flywheel, used by the landing page's interactive diagram,
 // with EXAMPLE amounts the visitor changes. It is an illustration and is labelled as one; it is not
 // the demo simulation and not a chain. Plain numbers (ETH as floats), pure functions.
+//
+// It follows the contracts' rules: a pledge that splits royalties between the floor and the project, a
+// 2% marketplace fee, half of the 2% games edge; a bid that doubles every six hours up to its base and
+// climbs slowly from there, never pays more than the budget holds, drops a step after a sale and never
+// jumps when money arrives; the moving lock (a daily draw from 90 days with a chance that rises with
+// age, and a floor that must reach a multiple of the price paid, falling from 130% to 100% over the
+// year); an auction announced a day ahead that opens at 16 times its reserve and halves daily. It leaves
+// out the 30-day median (the floor here is the median), the weekly release cap and the players' share.
 
 export const RULES = {
+  /** Example royalty of a sale on any marketplace, and the part of it the project pledged. */
+  royalty: 0.05,
+  pledged: 0.5,
   marketFee: 0.02,
   gamesEdge: 0.02,
   /** The games bankroll keeps half of each edge by default; the other half is the fee. */
@@ -24,16 +29,17 @@ export const RULES = {
   drawStart: 0.005,
   drawEnd: 0.05,
   auctionStartMultiple: 16,
-  /** Example bid curve. On a real deployment the owner sets these per collection. */
+  /** An auction opens this long after it was announced (`Vault.AUCTION_NOTICE`). */
+  auctionNoticeDays: 1,
+  /** Below its base the bid doubles this often (`BuybackEngine.DOUBLING_TIME`, six hours). */
+  doublingDays: 0.25,
+  /** The lowest price ever paid, and where a new bid starts (`BuybackEngine.MIN_PRICE`). */
+  minPrice: 0.0001,
+  /** Example terms. On a real deployment the collection's owner sets these. */
   growthPerDay: 0.1,
   stepDown: 0.15,
   maxBid: 1.5,
-  /** No buyback below this share of the curve's base (`BuybackEngine.minBidBpsOf`, a tenth by default). */
-  minBidShare: 0.1,
 } as const;
-
-/** The minimum bid: a tenth of the base the curve is climbing from. */
-export const modelMinBid = (m: Pick<Model, "bidBase">): number => m.bidBase * RULES.minBidShare;
 
 export type ModelHolding = {
   id: number;
@@ -55,21 +61,24 @@ export type Model = {
   day: number;
   floor: number;
   budget: number;
+  /** The bid doubles up to here and climbs slowly from here. */
   bidBase: number;
+  /** Where the climb that is running began, and when. */
+  bidFrom: number;
   bidResetDay: number;
   holdings: ModelHolding[];
-  /** Fees that have reached the budget so far, by source. */
-  fees: { trading: number; games: number };
+  /** What has reached the budget so far, by source. */
+  income: { royalties: number; trading: number; games: number };
 };
 
 export type FlowEvent =
-  | { flow: "trade" | "games"; amount: number }
+  | { flow: "royalty" | "trade" | "games"; amount: number }
   | { flow: "pay"; amount: number }
   | { flow: "deposit"; id: number }
   | { flow: "toAuction"; id: number }
   | { flow: "proceeds"; amount: number }
   | { flow: "toRaffle"; id: number }
-  /** The curve went back to its base because money reached a budget that could not cover it. */
+  /** Money reached a budget that could not cover the climb: it goes on from what the budget held. */
   | { flow: "restart" };
 
 export const initialModel = (): Model => ({
@@ -77,21 +86,39 @@ export const initialModel = (): Model => ({
   floor: 1,
   budget: 0.6,
   bidBase: 0.9,
+  // already part of the way up, so that the first few clicks show the doubling
+  bidFrom: 0.1,
   bidResetDay: 0,
   holdings: [],
-  fees: { trading: 0, games: 0 },
+  income: { royalties: 0, trading: 0, games: 0 },
 });
 
-/** Where the curve stands, whatever the budget. */
-export const modelCurve = (m: Model): number => Math.min(RULES.maxBid, m.bidBase * (1 + RULES.growthPerDay * Math.max(0, m.day - m.bidResetDay)));
-/** What a seller is paid: the curve, or the budget when it holds less. */
+/** Days a climb from `from` takes to reach `base`: it doubles every six hours, in a straight line per doubling. */
+export function modelDaysToBase(from: number, base: number): number {
+  if (from >= base) return 0;
+  const doublings = Math.floor(Math.log2(base / from) + 1e-9);
+  return RULES.doublingDays * (doublings + base / (from * 2 ** doublings) - 1);
+}
+/** Where the climb stands, whatever the budget. */
+export function modelCurve(m: Model): number {
+  const elapsed = Math.max(0, m.day - m.bidResetDay);
+  const untilBase = modelDaysToBase(m.bidFrom, m.bidBase);
+  if (elapsed < untilBase) {
+    const whole = Math.floor(elapsed / RULES.doublingDays + 1e-9);
+    const price = m.bidFrom * 2 ** whole;
+    return Math.min(m.bidBase, price + price * Math.max(0, elapsed / RULES.doublingDays - whole));
+  }
+  return Math.min(RULES.maxBid, m.bidBase * (1 + RULES.growthPerDay * (elapsed - untilBase)));
+}
+/** What a seller is paid: the climb, or the budget when it holds less. */
 export const modelBid = (m: Model): number => Math.min(modelCurve(m), m.budget);
 
-/** Money reaches the budget. If it could not cover the curve until now, the curve restarts from its base. */
+/** Money reaches the budget. If it could not cover the climb until now, the budget was the bid, and the climb goes on from there. */
 function credit(m: Model, amount: number): { model: Model; restarted: boolean } {
   const restarted = amount > 0 && m.budget < modelCurve(m) - 1e-12;
-  // the bid until now was the budget: restart from there if that is above the base
-  return { model: { ...m, budget: m.budget + amount, bidResetDay: restarted ? m.day : m.bidResetDay, bidBase: restarted ? Math.max(m.bidBase, m.budget) : m.bidBase }, restarted };
+  const budget = m.budget + amount;
+  if (!restarted) return { model: { ...m, budget }, restarted };
+  return { model: { ...m, budget, bidResetDay: m.day, bidBase: Math.max(m.bidBase, m.budget), bidFrom: Math.max(RULES.minPrice, m.budget) }, restarted };
 }
 
 /** Price of a holding's auction on `day`: halves every day, linear within a day, holds at the reserve. */
@@ -127,33 +154,34 @@ const ok = (model: Model, ...events: FlowEvent[]): Result => ({ model, events })
 const refuse = (model: Model, refused: string): Result => ({ model, events: [], refused });
 const patch = (m: Model, id: number, change: Partial<ModelHolding>): ModelHolding[] => m.holdings.map((h) => (h.id === id ? { ...h, ...change } : h));
 
-/** A marketplace sale at `price`: 2% of it becomes buyback budget. */
-export function trade(m: Model, price: number): Result {
-  const fee = price * RULES.marketFee;
-  const { model, restarted } = credit(m, fee);
-  return ok({ ...model, fees: { ...m.fees, trading: m.fees.trading + fee } }, { flow: "trade", amount: fee }, ...(restarted ? [{ flow: "restart" } as const] : []));
+function income(m: Model, source: keyof Model["income"], flow: "royalty" | "trade" | "games", amount: number): Result {
+  const { model, restarted } = credit(m, amount);
+  return ok({ ...model, income: { ...m.income, [source]: m.income[source] + amount } }, { flow, amount }, ...(restarted ? [{ flow: "restart" } as const] : []));
 }
+
+/** A sale on any marketplace at `price`: the pledged part of its royalty becomes buyback budget. */
+export const royaltySale = (m: Model, price: number): Result => income(m, "royalties", "royalty", price * RULES.royalty * RULES.pledged);
+/** A sale on FloorGuard's own marketplace at `price`: its 2% fee becomes buyback budget. */
+export const trade = (m: Model, price: number): Result => income(m, "trading", "trade", price * RULES.marketFee);
 
 /** A dice or slots wager: half of the 2% edge becomes buyback budget, whatever the outcome; the bankroll keeps the rest. */
-export function wager(m: Model, amount: number): Result {
-  const fee = amount * RULES.gamesEdge * (1 - RULES.gamesBankrollShare);
-  const { model, restarted } = credit(m, fee);
-  return ok({ ...model, fees: { ...m.fees, games: m.fees.games + fee } }, { flow: "games", amount: fee }, ...(restarted ? [{ flow: "restart" } as const] : []));
-}
+export const wager = (m: Model, amount: number): Result => income(m, "games", "games", amount * RULES.gamesEdge * (1 - RULES.gamesBankrollShare));
 
 /**
- * A holder sells into the bid: paid the bid from the budget, the token goes to the vault, and the
- * curve restarts one step below the higher of the sale price and its old base less three steps.
+ * A holder sells into the bid: paid the bid from the budget, the token goes to the vault, and the climb
+ * goes on one step below the sale. The base becomes one step below the higher of the sale and the old
+ * base less three steps.
  */
 export function sellIntoBid(m: Model): Result {
   const price = modelBid(m);
-  if (price < modelMinBid(m)) return refuse(m, `There is nothing to bid with: the budget holds less than the minimum bid of ${modelMinBid(m).toFixed(3)} ETH. Fees have to come in first.`);
+  if (price < RULES.minPrice) return refuse(m, "The budget is empty, so there is nothing to sell into. Money has to come in first.");
   const id = m.holdings.length + 1;
   return ok(
     {
       ...m,
       budget: m.budget - price,
       bidBase: Math.max(price, m.bidBase * Math.max(0, 1 - 3 * RULES.stepDown)) * (1 - RULES.stepDown),
+      bidFrom: Math.max(RULES.minPrice, price * (1 - RULES.stepDown)),
       bidResetDay: m.day,
       holdings: [...m.holdings, { id, price, boughtDay: m.day, status: "locked" }],
     },
@@ -168,7 +196,7 @@ export const setFloor = (m: Model, floor: number): Model => ({ ...m, floor: Math
 
 /** Time cannot go back past something that already happened. */
 function firstFreeDay(m: Model): number {
-  return Math.max(m.bidResetDay, ...m.holdings.map((h) => Math.max(h.boughtDay, h.unlockedDay ?? 0, h.auction?.startDay ?? 0)));
+  return Math.max(m.bidResetDay, ...m.holdings.map((h) => Math.max(h.boughtDay, h.unlockedDay ?? 0, h.auction ? h.auction.startDay - RULES.auctionNoticeDays : 0)));
 }
 
 /** Today's draw for a holding: `roll` in [0, 1) picks it if below its chance. One draw a day. */
@@ -212,12 +240,12 @@ export function skipToUnlock(m: Model, id: number, random: () => number): Result
   return refuse(m, "No draw picked it.");
 }
 
-/** The auction's reserve is the higher of the floor and the multiple the holding unlocked at; it opens at 16 times that. */
+/** The auction's reserve is the higher of the floor and the multiple the holding unlocked at; it opens a day later at 16 times that. */
 export function startAuction(m: Model, id: number): Result {
   const h = m.holdings.find((x) => x.id === id);
   if (!h || h.status !== "unlocked") return refuse(m, "Only an unlocked holding can go to auction.");
   const reserve = Math.max(m.floor, h.price * (h.unlockMultiple ?? RULES.unlockStart));
-  const auction = { startDay: m.day, reserve, start: reserve * RULES.auctionStartMultiple };
+  const auction = { startDay: m.day + RULES.auctionNoticeDays, reserve, start: reserve * RULES.auctionStartMultiple };
   return ok({ ...m, holdings: patch(m, id, { status: "auction", auction }) }, { flow: "toAuction", id });
 }
 
@@ -225,6 +253,7 @@ export function startAuction(m: Model, id: number): Result {
 export function catchAuction(m: Model, id: number): Result {
   const h = m.holdings.find((x) => x.id === id);
   if (!h || h.status !== "auction" || !h.auction) return refuse(m, "This holding is not on auction.");
+  if (m.day < h.auction.startDay - 1e-9) return refuse(m, "It opens a day after it was announced, so that everyone sees it coming.");
   const price = modelAuctionPrice(h.auction, m.day);
   const { model, restarted } = credit(m, price);
   return ok({ ...model, holdings: patch(m, id, { status: "sold", auction: undefined, soldFor: price }) }, { flow: "proceeds", amount: price }, ...(restarted ? [{ flow: "restart" } as const] : []));

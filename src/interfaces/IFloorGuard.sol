@@ -22,6 +22,9 @@ interface ITreasury {
     function spend(address collection, uint256 amount, address payable to) external;
     function budgetOf(address collection) external view returns (uint256);
     function projectShareOf(address collection) external view returns (address recipient, uint16 bps);
+    /// @notice Project shares waiting to be claimed by `recipient`, who calls `claimProjectShare`.
+    function owedTo(address recipient) external view returns (uint256);
+    function claimProjectShare() external;
 }
 
 /// @notice Told by the Treasury when a collection's budget grows.
@@ -33,6 +36,19 @@ interface IVault {
     function registerDeposit(address collection, uint256 tokenId, uint256 price)
         external
         returns (uint256 vaultId);
+}
+
+/// @notice Who may set a collection's own bid and reserve (see BuybackEngine).
+interface IStewards {
+    function isSteward(address collection, address account) external view returns (bool);
+}
+
+/// @notice Wrapped ETH, as deployed on every network FloorGuard targets.
+interface IWETH {
+    function deposit() external payable;
+    function withdraw(uint256 amount) external;
+    function balanceOf(address account) external view returns (uint256);
+    function approve(address spender, uint256 amount) external returns (bool);
 }
 
 interface IPoints {

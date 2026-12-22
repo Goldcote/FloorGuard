@@ -1,21 +1,36 @@
 // One pass over all tasks, and the loop around it.
 import { type Abi, type WalletClient, createWalletClient, http } from "viem";
-import { verifyAbis } from "./allowlist.ts";
+import { ACTION_CONTRACTS, verifyAbis } from "./allowlist.ts";
 import { Cache, fingerprintOf } from "./cache.ts";
-import { collectErrors, errorText, loadAbis, loadDeployment, makeChain, makePublicClient, targetAddresses } from "./chain.ts";
+import {
+  type Deployment,
+  OPTIONAL_MODULES,
+  type OptionalModule,
+  collectErrors,
+  errorText,
+  isPresent,
+  loadAbis,
+  loadDeployment,
+  makeChain,
+  makePublicClient,
+  targetAddresses,
+} from "./chain.ts";
 import { type Config, ConfigError } from "./config.ts";
 import { type Ctx, type Head, headOf } from "./context.ts";
 import { type Logger, renderSummary } from "./logger.ts";
+import { OpenSea } from "./opensea.ts";
 import { Sender } from "./sender.ts";
 import { runGames } from "./tasks/games.ts";
 import { runLottery } from "./tasks/lottery.ts";
 import { runMonitor } from "./tasks/monitor.ts";
+import { runPledges } from "./tasks/pledges.ts";
 import { fetchPendingAccounts, runPoints } from "./tasks/points.ts";
 import { runPrediction } from "./tasks/prediction.ts";
+import { runSweep } from "./tasks/sweep.ts";
 import { runTicketRaffle } from "./tasks/ticketRaffle.ts";
 import { runVault } from "./tasks/vault.ts";
 import { runVaultRaffle } from "./tasks/vaultRaffle.ts";
-import { TARGET_CONTRACTS, type RunReport, type TargetContract, type TaskName, type TaskReport } from "./types.ts";
+import { type ActionContract, type RunReport, TASK_NAMES, type TaskName, type TaskReport } from "./types.ts";
 
 export const EXIT = {
   ok: 0,
@@ -27,11 +42,57 @@ export const EXIT = {
   failure: 3,
 } as const;
 
-export async function createContext(config: Config, log: Logger): Promise<Ctx> {
-  const abis = loadAbis(config.outDir);
-  const deployment = loadDeployment(config.deploymentFile);
-  const targetAbis = Object.fromEntries(TARGET_CONTRACTS.map((c) => [c, abis[c]])) as Record<TargetContract, Abi>;
-  verifyAbis(targetAbis);
+/** The modules a task cannot do without, for those a deployment may lack. */
+const NEEDS: Partial<Record<TaskName, OptionalModule[]>> = {
+  prediction: ["predictionMarket"],
+  // points are activated for the vault raffle, and it draws by them
+  points: ["points", "vaultRaffle"],
+  vaultRaffle: ["points", "vaultRaffle"],
+  lottery: ["lottery"],
+  ticketRaffle: ["ticketRaffle"],
+  games: ["games"],
+  pledges: ["floorPledgeFactory"],
+  sweep: ["floorSweeper"],
+};
+
+export function absentModules(deployment: Deployment): OptionalModule[] {
+  return OPTIONAL_MODULES.filter((module) => !isPresent(deployment, module));
+}
+
+/**
+ * The configuration as it applies to one deployment. A task that needs a module that is not there is off,
+ * and what else was configured about such a module is dropped. Events are read from the deployment's own
+ * block, unless another one is set.
+ */
+export function configFor(config: Config, deployment: Deployment): Config {
+  const absent = absentModules(deployment);
+  const isAbsent = (name: string) => (absent as string[]).includes(name);
+  const tasks = { ...config.tasks };
+  for (const task of TASK_NAMES) if (NEEDS[task]?.some(isAbsent)) tasks[task] = false;
+  return {
+    ...config,
+    tasks,
+    expectedRandomness: Object.fromEntries(Object.entries(config.expectedRandomness).filter(([consumer]) => !isAbsent(consumer))),
+    startBlock: config.startBlock === 0n ? BigInt(deployment.deployBlock ?? 0) : config.startBlock,
+  };
+}
+
+/** Say once, at start-up, what this deployment does not have and which tasks are off for that reason. */
+function reportAbsent(asked: Config, config: Config, deployment: Deployment, log: Logger): void {
+  const modules = absentModules(deployment);
+  if (modules.length === 0) return;
+  const tasksOff = TASK_NAMES.filter((task) => asked.tasks[task] && !config.tasks[task]);
+  log.event("info", "modules_absent", { modules, tasksOff });
+  if (tasksOff.length > 0) log.summary(`this deployment has no ${modules.join(", ")}; off for that reason: ${tasksOff.join(", ")}`);
+}
+
+export async function createContext(asked: Config, log: Logger): Promise<Ctx> {
+  const abis = loadAbis(asked.outDir);
+  const deployment = loadDeployment(asked.deploymentFile);
+  const actionAbis = Object.fromEntries(ACTION_CONTRACTS.map((c) => [c, abis[c]])) as Record<ActionContract, Abi>;
+  verifyAbis(actionAbis);
+  const config = configFor(asked, deployment);
+  reportAbsent(asked, config, deployment, log);
 
   const client = makePublicClient(config);
   let chainId: number;
@@ -43,10 +104,12 @@ export async function createContext(config: Config, log: Logger): Promise<Ctx> {
   if (chainId !== config.chainId) {
     throw new ConfigError(`the RPC endpoint is chain ${chainId}, but KEEPER_CHAIN_ID is ${config.chainId}`);
   }
-  for (const contract of TARGET_CONTRACTS) {
-    const code = await client.getCode({ address: deployment[contract] });
+  const addresses = targetAddresses(deployment);
+  const pledgeFactory = isPresent(deployment, "floorPledgeFactory") ? deployment.floorPledgeFactory : null;
+  for (const [contract, address] of Object.entries({ ...addresses, ...(pledgeFactory && { floorPledgeFactory: pledgeFactory }) })) {
+    const code = await client.getCode({ address });
     if (!code || code === "0x") {
-      throw new ConfigError(`${contract} at ${deployment[contract]} has no code on chain ${chainId}: wrong deployment file?`);
+      throw new ConfigError(`${contract} at ${address} has no code on chain ${chainId}: wrong deployment file?`);
     }
   }
 
@@ -59,8 +122,10 @@ export async function createContext(config: Config, log: Logger): Promise<Ctx> {
   if (cache.discarded) log.event("warn", "cache_discarded", { file: config.cacheFile, reason: cache.discarded });
 
   const errorsAbi = collectErrors(abis);
-  const sender = new Sender({ config, client, wallet, abis: targetAbis, addresses: targetAddresses(deployment), errorsAbi, cache, log });
-  return { config, client, abis, errorsAbi, deployment, cache, sender, log };
+  const sender = new Sender({ config, client, wallet, abis: actionAbis, addresses, pledgeFactory, errorsAbi, cache, log });
+  const { openseaApiKey: apiKey, openseaChain, openseaUrl } = config;
+  const opensea = config.tasks.sweep && apiKey && openseaChain ? new OpenSea({ apiKey, baseUrl: openseaUrl, chain: openseaChain, chainId }) : null;
+  return { config, client, abis, errorsAbi, deployment, cache, sender, opensea, log };
 }
 
 export function exitCodeOf(tasks: TaskReport[]): number {
@@ -94,6 +159,9 @@ const RUNNERS: [TaskName, TaskRunner][] = [
   ["ticketRaffle", runTicketRaffle],
   ["games", runGames],
   ["vault", runVault],
+  // pledges before the sweep: the money they bring in may lift the bid
+  ["pledges", runPledges],
+  ["sweep", runSweep],
   ["monitor", runMonitor],
 ];
 

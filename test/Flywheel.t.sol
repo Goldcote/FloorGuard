@@ -40,9 +40,14 @@ contract FlywheelTest is Base {
         assertEq(points.pointsOf(alice), points.pointsOf(bob));
         assertEq(points.totalPoints(), 10 * POINTS_RATE); // each fee credited once, half to each side
 
-        // 2. Buyback: the bid starts under the floor and rises until a holder takes it.
+        // 2. Buyback: the bid opens at next to nothing and rises until a holder takes it. To its base of
+        //    9 ETH it doubles every six hours, from there it climbs by a tenth of the base a day.
         vm.prank(gov);
         engine.configureBid(address(nft), 9 ether, 12 ether, 1_000, 500, true);
+        assertEq(engine.currentBid(address(nft)), 0.0001 ether);
+        skip(4 days);
+        assertEq(engine.currentBid(address(nft)), 6.5536 ether); // sixteen doublings
+        _climbToBase(address(nft));
         _mintApproved(carol, 1, address(engine));
         vm.prank(carol);
         vm.expectRevert(); // 9 ETH is below what carol will take

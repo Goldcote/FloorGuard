@@ -12,6 +12,7 @@ import {
   VS,
   type VaultState,
   decideVault,
+  restartableFrom,
   roundReadyAt,
   secondsToReserve,
 } from "../src/tasks/vault.ts";
@@ -712,6 +713,50 @@ describe("vault: sampleFloor, requestUnlockRound, unlock, releaseToPlayers, star
     expect(tooSoon.actions).toEqual([]);
     expect(tooSoon.wakeAt).toEqual([NOW + 1n]);
     expect(calls(decideVault(state([auction(NOW - 5n * DAY)], noDwell)))).toEqual(["startAuction(1)"]);
+  });
+
+  it("waits for an auction that has been announced but has not opened yet", () => {
+    const announced = holding({ status: VS.Auction, auction: { startPrice: 1_600n, endPrice: 100n, startTime: NOW + DAY, ownerPriced: false } });
+    const d = decideVault(state([announced], { startAuctionEnabled: true, restartAuctionEnabled: true, restartDwell: 0n, collections: [] }));
+    expect(d.actions).toEqual([]);
+    expect(d.findings).toEqual([]);
+    expect(d.wakeAt).toEqual([NOW + 5n * DAY]);
+  });
+
+  it("restarts an auction that opened above 16 times its reserve only when the Vault allows it", () => {
+    // opens at 25 times the reserve and reaches it in the fifth half-life, after about 4.7 days
+    const auction = (startTime: bigint) => holding({ status: VS.Auction, auction: { startPrice: 2_500n, endPrice: 100n, startTime, ownerPriced: false } });
+    const on = { restartAuctionEnabled: true, restartDwell: 0n, collections: [] };
+    expect(secondsToReserve(2_500n, 100n, DAY)).toBeLessThan((DAY * 48n) / 10n);
+    // a day after that the contract would still say AuctionRunning
+    const early = decideVault(state([auction(NOW - (DAY * 58n) / 10n)], on));
+    expect(early.actions).toEqual([]);
+    expect(codes(early)).toEqual(["info:auction_at_reserve"]);
+    expect(early.wakeAt).toEqual([NOW + (DAY * 2n) / 10n]);
+    expect(calls(decideVault(state([auction(NOW - 6n * DAY + 1n)], on)))).toEqual([]);
+    expect(calls(decideVault(state([auction(NOW - 6n * DAY)], on)))).toEqual(["startAuction(1)"]);
+    // a longer dwell of the keeper's own counts from the moment the price is there
+    expect(calls(decideVault(state([auction(NOW - 7n * DAY)], { ...on, restartDwell: 3n * DAY })))).toEqual([]);
+    expect(calls(decideVault(state([auction(NOW - 8n * DAY)], { ...on, restartDwell: 3n * DAY })))).toEqual(["startAuction(1)"]);
+  });
+
+  it("restartableFrom mirrors Vault._reachesEndAt", () => {
+    // Vault._reachesEndAt, transcribed
+    const reachesEndAt = (start: bigint, end: bigint, startTime: bigint) => {
+      let halvings = 0n;
+      let price = start;
+      while (price > end && halvings < 128n) {
+        price >>= 1n;
+        halvings++;
+      }
+      return startTime + halvings * DAY;
+    };
+    for (const [startPrice, endPrice] of [[1_600n, 100n], [2_500n, 100n], [1_601n, 100n], [5n, 5n], [7n, 3n], [2n ** 128n - 1n, 1n]] as const) {
+      const from = restartableFrom({ startPrice, endPrice, startTime: NOW }, DAY, DAY);
+      expect(from, `${startPrice} -> ${endPrice}`).toBe(reachesEndAt(startPrice, endPrice, NOW) + DAY);
+      // never before the price is there
+      expect(from - DAY - NOW).toBeGreaterThanOrEqual(secondsToReserve(startPrice, endPrice, DAY));
+    }
   });
 
   it("ignores released holdings", () => {

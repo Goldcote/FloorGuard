@@ -393,6 +393,8 @@
   box-shadow: 0 0 0 0 var(--accent-line);
   animation: live-ping 1.8s ease-out infinite;
   vertical-align: middle;
+  /* room for the ring around it: it always stands before words */
+  margin: 0 5px 0 3px;
 }
 
 @keyframes live-ping {
@@ -787,11 +789,6 @@
   stroke-dasharray: 2 3;
 }
 
-.chart .cool-band {
-  fill: var(--muted);
-  opacity: 0.1;
-}
-
 .chart .base-line {
   stroke: var(--border-strong);
 }
@@ -913,43 +910,32 @@
   max-width: 58ch;
 }
 
+/* first screen: the promise beside a number the visitor can test it with */
+
 .lp-hero {
-  --scroll: 0;
   position: relative;
-  min-height: max(700px, calc(100vh - 84px));
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  isolation: isolate;
-  overflow: hidden;
-}
-
-.hero-canvas {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  transform: scale(calc(1 + var(--scroll) * 0.05));
-  transform-origin: 50% 76%;
-}
-
-.hero-canvas canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.lp-hero-copy {
-  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.14fr) minmax(360px, 0.86fr);
+  gap: var(--s6) clamp(32px, 5vw, 76px);
+  align-items: center;
   max-width: var(--page);
   margin: 0 auto;
-  padding: clamp(24px, 6vh, 72px) var(--s4) 0;
-  transform: translateY(calc(var(--scroll) * -46px));
-  opacity: calc(1 - var(--scroll) * 1.3);
+  padding: clamp(32px, 7vh, 84px) var(--s4) clamp(44px, 8vh, 88px);
+  isolation: isolate;
+}
+
+.lp-hero::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -90px -20vw -40px;
+  background: radial-gradient(46% 58% at 74% 46%, var(--accent-dim), transparent 72%);
+  pointer-events: none;
 }
 
 .lp-hero-copy h1 {
-  font-size: clamp(44px, 7.4vw, 100px);
-  line-height: 0.94;
+  font-size: clamp(42px, 6.3vw, 86px);
+  line-height: 0.96;
   letter-spacing: -0.045em;
   margin: var(--s3) 0 var(--s4);
   animation: hero-in 0.9s var(--ease-out) backwards;
@@ -958,13 +944,14 @@
 .lp-hero-copy .eyebrow,
 .lp-hero-copy .lede,
 .lp-hero-copy .hero-actions,
-.hero-fine {
+.hero-fine,
+.hero-check {
   animation: hero-in 0.9s var(--ease-out) backwards;
 }
 
 .lp-hero-copy .lede {
   animation-delay: 0.12s;
-  max-width: 50ch;
+  max-width: 52ch;
 }
 
 .lp-hero-copy .hero-actions {
@@ -974,7 +961,7 @@
 
 .hero-fine {
   animation-delay: 0.3s;
-  max-width: 44ch;
+  max-width: 52ch;
 }
 
 @keyframes hero-in {
@@ -991,6 +978,148 @@
 
 :root[data-theme="light"] .lp-hero-copy .accent-text {
   text-shadow: none;
+}
+
+.hero-check {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  padding: var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lg);
+  animation-delay: 0.18s;
+}
+
+:root[data-theme="light"] .hero-check {
+  box-shadow: var(--shadow);
+}
+
+.hero-check p {
+  margin: 0;
+}
+
+.check-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.check-quick button {
+  min-height: 32px;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  cursor: pointer;
+}
+
+.check-quick button:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.check-quick button.on {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.check-result {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  margin-top: var(--s1);
+}
+
+.check-result > strong {
+  font-family: var(--display);
+  font-size: clamp(56px, 6.4vw, 84px);
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+  font-variant-numeric: normal;
+  color: var(--accent);
+}
+
+.check-result > span {
+  font-family: var(--display);
+  font-size: var(--fs-lg);
+  line-height: 1.25;
+}
+
+.check-result small {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.check-line {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.check-line b {
+  color: var(--text);
+}
+
+.check-more {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+/* the demo as a scene, in a strip of its own */
+
+.lp-demo {
+  position: relative;
+  height: clamp(380px, 50vh, 480px);
+  overflow: hidden;
+  isolation: isolate;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+
+.hero-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.hero-canvas canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.lp-demo-head {
+  position: absolute;
+  top: var(--s5);
+  left: max(var(--s4), calc((100% - var(--page)) / 2 + var(--s4)));
+  max-width: min(46ch, calc(100% - 2 * var(--s4)));
+}
+
+.lp-demo-head p {
+  margin: 0;
+}
+
+.lp-demo-head .small {
+  margin-top: 6px;
+  color: var(--text);
+}
+
+.lp-demo .hero-figures {
+  position: absolute;
+  top: var(--s5);
+  right: max(var(--s4), calc((100% - var(--page)) / 2 + var(--s4)));
 }
 
 .hero-tag {
@@ -1035,18 +1164,6 @@
   margin-top: 10px;
 }
 
-.hero-foot {
-  width: 100%;
-  max-width: var(--page);
-  margin: 0 auto;
-  padding: 0 var(--s4) var(--s4);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--s3) var(--s5);
-}
-
 .hero-figures {
   display: flex;
   gap: var(--s5);
@@ -1068,13 +1185,6 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.hero-caption {
-  margin: 0;
-  max-width: 46ch;
-  color: var(--muted);
-  text-align: right;
 }
 
 .lp-section,
@@ -1099,6 +1209,231 @@
 .lp .eyebrow {
   color: var(--accent);
   letter-spacing: 0.14em;
+}
+
+/* for a project: how it is done, what it gives */
+
+.lp-steps,
+.lp-powers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s4);
+  margin: 0 0 var(--s5);
+  padding: 0;
+  list-style: none;
+}
+
+.lp-steps li,
+.lp-sides article,
+.lp-powers article {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+}
+
+.lp-step-n {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: var(--s4);
+  border: 2px solid var(--accent-line);
+  border-radius: 50%;
+  color: var(--accent);
+  font-family: var(--display);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+
+.lp-steps h3,
+.lp-sides h3,
+.lp-powers h3 {
+  margin: 0 0 var(--s2);
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.lp-steps p {
+  margin: 0 0 var(--s3);
+  color: var(--muted);
+}
+
+.lp-steps .lp-step-note {
+  margin: auto 0 0;
+  padding-top: var(--s3);
+  border-top: 1px solid var(--hairline);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.lp-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4);
+}
+
+.lp-sides ul,
+.lp-powers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lp-sides li,
+.lp-powers li {
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+  color: var(--muted);
+}
+
+.lp-sides li:first-child,
+.lp-powers li:first-child {
+  border-top: none;
+}
+
+.lp-sides li strong {
+  display: block;
+  color: var(--text);
+}
+
+/* real royalties, and the comparison */
+
+.lp-table td {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+.lp-table td strong {
+  font-family: var(--display);
+  font-size: var(--fs-lg);
+}
+
+.lp-table td a {
+  font-weight: 600;
+}
+
+.lp-table-note {
+  max-width: 92ch;
+  margin: var(--s3) 0 var(--s4);
+}
+
+.lp-compare {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.lp-compare th,
+.lp-compare td {
+  width: 25%;
+  padding: 14px 16px;
+  vertical-align: top;
+  text-align: left;
+  white-space: normal;
+  border-top: 1px solid var(--hairline);
+  border-bottom: none;
+}
+
+.lp-compare thead th,
+.lp-compare thead td {
+  border-top: none;
+  color: var(--text);
+  font-family: var(--display);
+  font-size: var(--fs-lg);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.lp-compare tbody th {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.lp-compare tr > :last-child {
+  background: var(--accent-soft);
+}
+
+.lp-compare thead tr > :last-child {
+  border-radius: 14px 14px 0 0;
+  color: var(--accent);
+}
+
+.lp-compare tbody tr:last-child > :last-child {
+  border-radius: 0 0 14px 14px;
+}
+
+/* who can touch the money */
+
+.lp-powers article {
+  border-top-width: 3px;
+}
+
+.lp-powers .power-never {
+  border-top-color: var(--good);
+}
+
+.lp-powers .power-notice {
+  border-top-color: var(--warn);
+}
+
+.lp-powers .power-guard {
+  border-top-color: var(--accent);
+}
+
+/* questions */
+
+.lp-faq {
+  display: grid;
+  max-width: 860px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lp-faq details {
+  border-top: 1px solid var(--border);
+}
+
+.lp-faq summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s4);
+  padding: 18px 0;
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.lp-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.lp-faq summary::after {
+  content: "+";
+  flex: none;
+  color: var(--accent);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.lp-faq details[open] summary::after {
+  content: "\2212";
+}
+
+.lp-faq p {
+  max-width: 70ch;
+  margin: 0;
+  padding-bottom: 20px;
+  color: var(--muted);
 }
 
 /* the story: chapters scroll on the left, the machine stays put on the right */
@@ -1812,30 +2147,47 @@
   letter-spacing: -0.01em;
 }
 
-.status-table td {
-  padding: 8px 10px 8px 0;
-  font-size: var(--fs-sm);
-  vertical-align: top;
-}
-
-.status-table td:first-child {
-  font-weight: 600;
-}
-
-.unverified {
+.unverified,
+.checked {
   list-style: none;
-  margin: 0 0 var(--s4);
+  margin: 0;
   padding: 0;
 }
 
-.unverified li {
+.lp-status > .small {
+  margin: var(--s4) 0 0;
+}
+
+.unverified li,
+.checked li {
   position: relative;
   padding: 10px 0 10px 30px;
   border-top: 1px solid var(--hairline);
 }
 
-.unverified li:first-child {
+.unverified li:first-child,
+.checked li:first-child {
   border-top: none;
+}
+
+.checked li {
+  color: var(--muted);
+}
+
+.checked li strong {
+  color: var(--text);
+}
+
+.checked li::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  width: 6px;
+  height: 11px;
+  border: solid var(--good);
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(42deg);
 }
 
 .unverified li::before {
@@ -1879,6 +2231,10 @@
   margin-bottom: var(--s3);
 }
 
+.lp-final .hero-actions {
+  justify-content: center;
+}
+
 @media (max-width: 1080px) {
   .game-cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1887,6 +2243,35 @@
   .walk-grid,
   .status-heads {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .lp-hero,
+  .lp-steps,
+  .lp-sides,
+  .lp-powers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lp-steps li {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr);
+    column-gap: var(--s4);
+  }
+
+  .lp-steps li > * {
+    grid-column: 2;
+  }
+
+  .lp-steps .lp-step-n {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    margin: 0;
+  }
+
+  .lp-steps h3 {
+    margin-top: 6px;
   }
 }
 
@@ -1946,20 +2331,17 @@
 
 @media (max-width: 720px) {
   .lp-hero {
-    min-height: 720px;
-  }
-
-  .lp-hero-copy {
-    padding-top: var(--s4);
+    gap: var(--s5);
+    padding: var(--s4) var(--s3) var(--s6);
   }
 
   .lp-hero-copy h1 {
-    font-size: 42px;
+    font-size: 44px;
     margin: var(--s2) 0 var(--s3);
   }
 
   .lp-hero-copy .lede {
-    font-size: 15px;
+    font-size: 16px;
     line-height: 1.45;
   }
 
@@ -1970,32 +2352,51 @@
   }
 
   .lp-hero .hero-actions .btn.big {
-    min-height: 46px;
+    justify-content: center;
+    min-height: 48px;
     padding: 10px 8px;
     font-size: 15px;
+    text-align: center;
+  }
+
+  .hero-check {
+    padding: var(--s4);
+    border-radius: 18px;
   }
 
   .lp .eyebrow {
     letter-spacing: 0.08em;
   }
 
-  .hero-figures dt,
-  .hero-figures dd,
-  .hero-caption {
-    text-shadow: 0 0 8px var(--bg), 0 0 3px var(--bg);
-  }
-
-  .lp-hero-copy,
-  .hero-foot,
   .lp-section,
   .lp-story {
     padding-left: var(--s3);
     padding-right: var(--s3);
   }
 
+  .lp-steps li,
+  .lp-sides article,
+  .lp-powers article {
+    padding: var(--s4);
+  }
+
+  .lp-demo {
+    height: 460px;
+  }
+
+  .lp-demo-head {
+    top: var(--s4);
+    left: var(--s3);
+  }
+
   .hero-tag.floor {
     left: var(--s3);
-    margin-top: -40px;
+    margin-top: 8px;
+  }
+
+  /* the whole label would reach the climbing bid in the middle */
+  .hero-tag-more {
+    display: none;
   }
 
   .hero-tag b {
@@ -2006,12 +2407,65 @@
     display: none;
   }
 
-  .hero-figures dd {
-    font-size: var(--fs-md);
+  .lp-table .wide {
+    display: none;
   }
 
-  .hero-caption {
-    text-align: left;
+  .lp-table th,
+  .lp-table td {
+    padding-left: 6px;
+    padding-right: 6px;
+    white-space: normal;
+  }
+
+  .lp-table .badge {
+    white-space: nowrap;
+  }
+
+  /* the comparison as one card a question, each answer under its name */
+  .lp-compare,
+  .lp-compare tbody,
+  .lp-compare tr,
+  .lp-compare th,
+  .lp-compare td {
+    display: block;
+    width: auto;
+  }
+
+  .lp-compare thead {
+    display: none;
+  }
+
+  .lp-compare tr {
+    margin-bottom: var(--s3);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .lp-compare tbody th {
+    border-top: none;
+    color: var(--text);
+    font-family: var(--display);
+    font-size: var(--fs-lg);
+  }
+
+  .lp-compare td::before {
+    content: attr(data-way);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
+
+  .lp-compare tbody tr > :last-child {
+    border-radius: 0;
+  }
+
+  .lp-faq summary {
+    font-size: 18px;
   }
 
   .game-cards {
@@ -2048,18 +2502,13 @@
   .lp-hero-copy .eyebrow,
   .lp-hero-copy .lede,
   .lp-hero-copy .hero-actions,
-  .hero-fine {
+  .hero-fine,
+  .hero-check {
     animation: none;
   }
 
   .fly-pop {
     animation: none;
-    opacity: 1;
-  }
-
-  .hero-canvas,
-  .lp-hero-copy {
-    transform: none;
     opacity: 1;
   }
 
@@ -2260,6 +2709,19 @@
   gap: var(--s3);
 }
 
+/* a core deployment shows three of these, the full one five: no row is left with a hole in it */
+.next-actions.n3 {
+  grid-template-columns: 1.25fr repeat(2, minmax(0, 1fr));
+}
+
+.next-actions.n5 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.next-actions.n5 .primary {
+  grid-column: span 2;
+}
+
 .next-action {
   position: relative;
   display: flex;
@@ -2443,11 +2905,33 @@
 
 /* ================================================================ floor bid */
 
-.bid-layout {
+/* what the bid pays, then how to sell into it, then how it moves */
+.bid-page {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-areas:
+    "now now"
+    "stage sell"
+    "fine sell";
   gap: var(--s5);
   align-items: start;
+}
+
+.bid-page > .bid-headline {
+  grid-area: now;
+}
+
+.bid-page > .bid-stage {
+  grid-area: stage;
+}
+
+.bid-page > .sell-panel {
+  grid-area: sell;
+}
+
+.bid-page > .bid-fine {
+  grid-area: fine;
+  margin: 0;
 }
 
 .bid-stage {
@@ -2475,9 +2959,8 @@
 .bid-headline {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--s3) var(--s6);
-  margin-bottom: var(--s4);
 }
 
 .bid-now {
@@ -2525,8 +3008,7 @@
 
 .bid-now-state p {
   margin: var(--s2) 0 0;
-  color: var(--muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-md);
   max-width: 62ch;
 }
 
@@ -2540,11 +3022,6 @@
   stroke-dasharray: 6 5;
   filter: none;
   opacity: 0.7;
-}
-
-.chart .restart-mark line {
-  stroke: var(--warn);
-  stroke-dasharray: 2 3;
 }
 
 .chart .restart-mark path {
@@ -2572,35 +3049,41 @@
   fill: var(--muted);
 }
 
-.bid-facts {
+.bid-rules {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--s3) var(--s4);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s4) var(--s5);
   margin: var(--s4) 0 0;
-  padding-top: var(--s4);
-  border-top: 1px solid var(--hairline);
+  padding: var(--s4) 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
 }
 
-.bid-facts dt {
+.bid-rules p {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-size: var(--fs-sm);
 }
 
-.bid-facts dd {
-  margin: 0;
+.bid-rules strong {
+  color: var(--text);
+}
+
+.rule-figure {
   font-family: var(--display);
-  font-weight: 700;
   font-size: var(--fs-lg);
-  font-variant-numeric: tabular-nums;
+  font-weight: 700;
 }
 
-.bid-facts dd.small {
-  font-family: var(--font);
-  font-weight: 400;
-  font-size: var(--fs-xs);
+.bid-none {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
+  max-width: 60ch;
+}
+
+.bid-none p {
+  margin: 0;
 }
 
 .sell-panel {
@@ -3275,7 +3758,8 @@
   max-width: 86ch;
 }
 
-.fair-notes p {
+.fair-notes p,
+.fair-notes .plain-list {
   color: var(--muted);
 }
 
@@ -3287,13 +3771,24 @@
 /* ================================================================ app pages: narrow */
 
 @media (max-width: 1080px) {
-  .next-actions {
+  .next-actions,
+  .next-actions.n3,
+  .next-actions.n5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .bid-layout,
+  .next-actions.n3 .primary {
+    grid-column: span 2;
+  }
+
   .market-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* one column: selling comes before the explanation */
+  .bid-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "now" "sell" "stage" "fine";
   }
 
   .sell-panel,
@@ -3312,8 +3807,14 @@
     border-radius: 16px;
   }
 
-  .next-actions {
+  .next-actions,
+  .next-actions.n3,
+  .next-actions.n5 {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .next-actions .primary {
+    grid-column: auto !important;
   }
 
   .figures {
@@ -3338,10 +3839,20 @@
     grid-column: 2 / -1;
   }
 
+  /* beside the name of the module, not in a third row under the dots */
+  .stream-time {
+    grid-area: 1 / 3;
+  }
+
   .bid-stage,
   .auction-catch {
     padding: var(--s3);
     border-radius: 16px;
+  }
+
+  .bid-rules {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s3);
   }
 
   .holding {
@@ -3679,22 +4190,6 @@
 .rung-what small {
   display: block;
   margin-top: 2px;
-}
-
-.rung-what .live-dot {
-  margin-right: 6px;
-}
-
-.chart .ref-min line {
-  stroke: var(--bad);
-  stroke-dasharray: 4 4;
-  opacity: 0.7;
-}
-
-.chart .ref-min text {
-  fill: var(--bad);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 /* ================================================================ vault: the moving lock */

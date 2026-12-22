@@ -2,6 +2,7 @@ import type { Chain, Transport } from "viem";
 import { createConfig, http, type CreateConnectorFn } from "wagmi";
 import { anvil, base, baseSepolia, mainnet, sepolia } from "wagmi/chains";
 import { injected, safe, walletConnect } from "wagmi/connectors";
+import { publicChains } from "./chains";
 import { SAFE_ALLOWED_DOMAINS } from "./lib/frame";
 import { anvilRpcUrl } from "./lib/loopback";
 import { DEMO_ONLY, LOCAL_ENABLED } from "./local";
@@ -26,7 +27,6 @@ if (!DEMO_ONLY && env.VITE_WALLETCONNECT_PROJECT_ID) {
   connectors.push(walletConnect({ projectId: env.VITE_WALLETCONNECT_PROJECT_ID, showQrModal: true }));
 }
 
-const publicChains = [mainnet, sepolia, base, baseSepolia] as const;
 // Each chain uses its public RPC unless a VITE_<CHAIN>_RPC_URL is set. A chain is only contacted
 // while it is the selected one and has a deployment on record.
 const transports: Record<number, Transport> = {
@@ -62,9 +62,6 @@ export const config = createConfig({
   // must not be able to make the browser fetch a URL of its choosing.
   ccipRead: false,
 });
-
-/** First block to scan for event logs. Set it to the deployment block on public chains. */
-export const LOGS_FROM_BLOCK = BigInt(env.VITE_LOGS_FROM_BLOCK || 0);
 
 declare module "wagmi" {
   interface Register {

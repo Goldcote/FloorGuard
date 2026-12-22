@@ -9,6 +9,21 @@ export function eth(wei: bigint, digits = 6): string {
   return text === "0" && wei !== 0n ? `<0.${"0".repeat(digits - 1)}1` : text;
 }
 
+/** A bet's number. Chainlink's have up to 78 digits, so of those only both ends are shown. */
+export function betNumber(requestId: bigint): string {
+  const digits = requestId.toString();
+  return digits.length <= 12 ? digits : `${digits.slice(0, 4)}…${digits.slice(-4)}`;
+}
+
+/** "1 ticket", "2 tickets". */
+export const count = (n: number | bigint, thing: string) => `${n} ${thing}${Number(n) === 1 ? "" : "s"}`;
+
+/** A figure in a picture: `digits` decimals, and more for a small amount that would otherwise read as nothing. */
+export function fixed(n: number, digits = 2): string {
+  const needed = n > 0 && n < 1 ? 1 - Math.floor(Math.log10(n)) : 0; // two significant digits
+  return n.toFixed(Math.min(18, Math.max(digits, needed)));
+}
+
 export function shortAddress(address: Address | string): string {
   return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }

@@ -4,7 +4,7 @@
 // draw (`requestUnlockRound`); unlock the holdings the draw picked once the 30-day median floor and the
 // release cap allow it (`unlock`); send holdings set aside for players to the raffle once their lock has
 // ended (`releaseToPlayers`). Opt-in: start the Dutch auction of a holding governance has left unlocked
-// past its window, and restart auctions that sit at their reserve.
+// past its window, and restart auctions that sit at their reserve. An auction opens a day after its start.
 import { type Address, getAddress, zeroAddress } from "viem";
 import { range } from "../chain.ts";
 import { type Ctx, type Head, carryOut, firstOpen, readerAt } from "../context.ts";
@@ -16,6 +16,14 @@ export const VS = { None: 0, Locked: 1, Unlocked: 2, Auction: 3, Released: 4 } a
 
 const BPS = 10_000n;
 const UINT128_MAX = (1n << 128n) - 1n;
+
+export interface AuctionState {
+  startPrice: bigint;
+  endPrice: bigint;
+  /** When it opens, which is in the future on the day it is announced. */
+  startTime: bigint;
+  ownerPriced: boolean;
+}
 
 export interface HoldingState {
   id: bigint;
@@ -40,7 +48,7 @@ export interface HoldingState {
   /** `Vault.canUnlock`, read only for picked holdings. */
   canUnlock: boolean;
   /** Set for holdings on auction. */
-  auction: { startPrice: bigint; endPrice: bigint; startTime: bigint; ownerPriced: boolean } | null;
+  auction: AuctionState | null;
 }
 
 export interface CollectionFloor {
@@ -78,7 +86,7 @@ export interface VaultState {
   restartAuctionEnabled: boolean;
   /** How long an auction is left at its reserve before it is restarted. */
   restartDwell: bigint;
-  /** `Vault.AUCTION_RESTART_DWELL`: the contract refuses a restart before this. */
+  /** `Vault.AUCTION_RESTART_DWELL`, see `restartableFrom`. */
   minRestartDwell: bigint;
   collections: CollectionFloor[];
   round: UnlockRound;
@@ -100,6 +108,18 @@ export function secondsToReserve(startPrice: bigint, endPrice: bigint, halfLife:
     if (t < halfLife) return halvings * halfLife + t;
   }
   return 128n * halfLife;
+}
+
+/**
+ * The earliest time the Vault lets an auction be restarted, mirroring `_checkAuctionable`: a day after the
+ * end of the half-life in which its price reaches the end price. An auction that opens at 16 times its
+ * reserve gets there with a half-life's end. One that opens higher, because of the floor seen when its
+ * holding unlocked, gets there in the middle of one, and rests for up to a day longer.
+ */
+export function restartableFrom(a: Omit<AuctionState, "ownerPriced">, halfLife: bigint, minDwell: bigint): bigint {
+  let halvings = 0n;
+  while (halvings < 128n && a.startPrice >> halvings > a.endPrice) halvings++;
+  return a.startTime + halvings * halfLife + minDwell;
 }
 
 /** The earliest time `requestUnlockRound` succeeds, mirroring the contract; `now` or earlier if it does. */
@@ -135,8 +155,6 @@ export function decideVault(state: VaultState): Decision {
   if (stale.length > 0) {
     summary("floor_not_sampled", `${stale.length} collection(s) have no fresh oracle price to sample today`, { collections: stale });
   }
-
-  const restartDwell = state.restartDwell > state.minRestartDwell ? state.restartDwell : state.minRestartDwell;
 
   // ---- holdings
   const allowance = new Map(state.collections.map((c) => [getAddress(c.collection), c.releaseAllowance]));
@@ -207,15 +225,18 @@ export function decideVault(state: VaultState): Decision {
         continue;
       }
       const atReserve = now - reachedAt;
+      const allowedFrom = restartableFrom(h.auction, state.halfLife, state.minRestartDwell);
+      const wantedFrom = reachedAt + state.restartDwell;
+      const restartAt = wantedFrom > allowedFrom ? wantedFrom : allowedFrom;
       if (h.auction.ownerPriced) {
         note("info", "auction_at_reserve", `owner-priced auction has been at its end price for ${duration(atReserve)}; only the owner can restart it`);
       } else if (!state.restartAuctionEnabled) {
         note("warn", "auction_at_reserve", `auction has been at its reserve ${h.auction.endPrice} for ${duration(atReserve)} without a buyer; anyone can restart it (restart is off)`);
-      } else if (atReserve >= restartDwell) {
-        act("startAuction", [h.id], `auction sat at its reserve for ${duration(atReserve)} without a buyer: restart at fresh oracle prices`);
+      } else if (now >= restartAt) {
+        act("startAuction", [h.id], `auction sat at its reserve for ${duration(atReserve)} without a buyer: restart it`);
       } else {
-        note("info", "auction_at_reserve", `auction at its reserve for ${duration(atReserve)}; restart after ${duration(restartDwell)}`);
-        decision.wakeAt.push(reachedAt + restartDwell);
+        note("info", "auction_at_reserve", `auction at its reserve for ${duration(atReserve)}; restart in ${duration(restartAt - now)}`);
+        decision.wakeAt.push(restartAt);
       }
     }
   }

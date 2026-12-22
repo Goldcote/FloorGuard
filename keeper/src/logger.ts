@@ -1,6 +1,6 @@
 // Structured JSON lines for machines, a short summary for people.
 import { formatEther, formatGwei } from "viem";
-import type { Level, RunReport } from "./types.ts";
+import type { Action, Level, RunReport } from "./types.ts";
 
 export interface Logger {
   event(level: Level, event: string, fields?: Record<string, unknown>): void;
@@ -52,17 +52,19 @@ export function renderSummary(report: RunReport): string {
     const sent = task.results.filter((r) => r.status === "confirmed").length;
     const would = task.results.filter((r) => r.status === "dry-run").length;
     const bad = task.results.filter((r) => ["reverted", "failed", "pending"].includes(r.status)).length;
+    const waiting = task.results.filter((r) => r.status === "waiting").length;
     const skipped = task.results.filter((r) => r.status === "skipped").length;
     const parts = [
       sent ? `${sent} sent` : "",
       would ? `${would} would send` : "",
+      waiting ? `${waiting} not worth the gas yet` : "",
       skipped ? `${skipped} skipped` : "",
       bad ? `${bad} FAILED` : "",
       task.error ? `ERROR ${task.error}` : "",
     ].filter(Boolean);
     lines.push(`  ${task.task}: ${parts.length ? parts.join(", ") : "nothing to do"}`);
     for (const r of task.results) {
-      const call = `${r.action.contract}.${r.action.functionName}(${formatArgs(r.action.args)})`;
+      const call = describeCall(r.action);
       const tail = [
         r.txHash ? `tx ${r.txHash}` : "",
         r.gasUsed !== undefined ? `gas ${r.gasUsed}` : r.gasEstimate !== undefined ? `gas est. ${r.gasEstimate}` : "",
@@ -79,8 +81,18 @@ export function renderSummary(report: RunReport): string {
   return lines.join("\n");
 }
 
-function formatArgs(args: readonly unknown[]): string {
-  return args
-    .map((a) => (Array.isArray(a) ? `[${a.length} accounts]` : typeof a === "bigint" ? a.toString() : String(a)))
-    .join(", ");
+/** A call as text, short enough for one line: `vault.unlock(3)`, `floorPledge 0x….flush()`. */
+export function describeCall(action: Pick<Action, "contract" | "at" | "functionName" | "args">): string {
+  const target = action.at === undefined ? action.contract : `${action.contract} ${action.at}`;
+  return `${target}.${action.functionName}(${action.args.map(formatArg).join(", ")})`;
+}
+
+function formatArg(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.length} accounts]`;
+  if (typeof value === "object" && value !== null) {
+    return `{${Object.entries(value).map(([key, v]) => `${key}: ${formatArg(v)}`).join(", ")}}`;
+  }
+  const text = String(value);
+  // longer than any number or address: calldata inside an argument
+  return text.length > 80 ? `${text.slice(0, 10)}… (${(text.length - 2) / 2} bytes)` : text;
 }

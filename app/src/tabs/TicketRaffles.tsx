@@ -18,13 +18,13 @@ import {
   withdrawTicketRaffleCall,
   type Call,
 } from "../lib/calls";
-import { bps, dateTime, duration, eth } from "../lib/format";
+import { bps, count as counted, dateTime, duration, eth } from "../lib/format";
 import { parseEth, parseUint, randomWord } from "../lib/parse";
 import { abortableAt, readDrawProof, readTicketRaffles, readTokenState, TICKET_RAFFLE_STATUS_NAMES, TicketRaffleStatus as S, ticketRaffleWouldRefund, type TicketRaffle, type TicketRaffles as RafflesState } from "../lib/reads";
 import { sound } from "../lib/sound";
 import { useTx, single } from "../tx";
 import { ActionButton, Addr, Badge, Card, Empty, Field, QueryView } from "../ui";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 import { PlayNotices } from "./gamesShared";
 import { VerifyButton } from "./Verify";
 
@@ -81,7 +81,7 @@ function RaffleCard({ r, t }: { r: TicketRaffle; t: RafflesState }) {
   const wouldRefund = ticketRaffleWouldRefund(r, now, t.abortDelay);
 
   const drawn = r.status === S.Won || r.status === S.Settled;
-  const proof = useRead(["drawProof", "ticketRaffle", key], (c, dep) => readDrawProof(c, dep, "ticketRaffle", r.id, LOGS_FROM_BLOCK), drawn).data;
+  const proof = useRead(["drawProof", "ticketRaffle", key], (c, dep) => readDrawProof(c, dep, "ticketRaffle", r.id, firstBlock(dep)), drawn).data;
   const revealKey = `raffle:${chainId}:${key}`;
   const phase = observeReveal(revealKey, r.status === S.Open || r.status === S.Drawing ? "pending" : drawn && proof ? "settled" : "other", DRAW_REVEAL_MS);
   const tapePhase: TapePhase = r.status === S.Drawing || (drawn && !proof) ? "rolling" : phase === "revealing" ? "landing" : drawn && proof ? "landed" : "still";
@@ -225,13 +225,13 @@ function RaffleCard({ r, t }: { r: TicketRaffle; t: RafflesState }) {
                 onClick={() =>
                   d &&
                   (sound.ticket(),
-                  act(`Buy ${count} ticket(s) in raffle #${key}`, "Buy tickets", buyTicketsCall(d, r.id, count, r.ticketPrice), [
-                    `You pay ${eth(r.ticketPrice * BigInt(count))} ETH for ${count} ticket(s) at ${eth(r.ticketPrice)} ETH each.`,
+                  act(`Buy ${counted(count, "ticket")} in raffle #${key}`, "Buy tickets", buyTicketsCall(d, r.id, count, r.ticketPrice), [
+                    `You pay ${eth(r.ticketPrice * BigInt(count))} ETH for ${counted(count, "ticket")} at ${eth(r.ticketPrice)} ETH each.`,
                     `One random ticket wins token #${r.tokenId}. If fewer than ${r.minTickets} tickets sell, you can take a full refund.`,
                     "Your odds can fall until the raffle closes, as more tickets are bought.",
                   ]))
                 }
-                blocked={count < 1 ? "Enter how many tickets to buy" : count > left && `Only ${left} ticket(s) are left`}
+                blocked={count < 1 ? "Enter how many tickets to buy" : count > left && `Tickets left: ${left}`}
               >
                 Buy for {count >= 1 ? eth(r.ticketPrice * BigInt(count)) : "–"} ETH
               </ActionButton>
@@ -444,7 +444,7 @@ export function TicketRaffles({ collection }: { collection: Address }) {
                 {max >= 1 && min >= 0 && min <= max && max <= 200 && <TicketStrip sold={0} max={max} min={min} mine={0} />}
                 {price !== undefined && min >= 0 && price * BigInt(Math.max(min, 1)) < t.minPot && (
                   <p className="muted">
-                    Note: {Math.max(min, 1)} ticket(s) at this price is below the {eth(t.minPot)} ETH minimum pot, so the raffle is
+                    Note: at this price, {counted(Math.max(min, 1), "ticket")} would bring in less than the {eth(t.minPot)} ETH minimum pot, so the raffle is
                     refunded unless more sell.
                   </p>
                 )}

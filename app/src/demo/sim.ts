@@ -14,7 +14,7 @@ import { BPS, diceQuote, gameExposure, recomputeBet, slotsExposure, splitPot } f
 import { depositWithinSpread, houseGain, lastHolderBlocked, previewDeposit, previewRedeem, redeemRequestShares, redeemWithinSpread, type HouseEvent, type HouseRequest, type HouseState } from "../lib/houseMath";
 import type * as R from "../lib/reads";
 import { dateTime } from "../lib/format";
-import { drawChanceBps, releaseCap, requiredFloor, requiredFloorBps, VAULT } from "../viz/curves";
+import { afterLateMoney, afterNewTerms, afterSale, bidAt, drawChanceBps, ENGINE, payableBid, releaseCap, requiredFloor, requiredFloorBps, VAULT, type BidConfig, type Climb, type ClimbEnd } from "../viz/curves";
 
 /** Simulated seconds per real second: a simulated day passes in 2.4 real minutes. */
 export const DEMO_SPEED = 600;
@@ -50,6 +50,9 @@ export const DEMO_DEPLOYMENT: Deployment = {
   vaultRandomness: addr(0x10e),
   ticketRaffleRandomness: addr(0x10e),
   lotteryRandomness: addr(0x10e),
+  floorPledgeFactory: addr(0x110),
+  floorSweeper: addr(0x111),
+  weth: addr(0x112),
   owner: addr(0x10f),
   demoCollection: DEMO_COLLECTION,
 };
@@ -67,6 +70,14 @@ type Entry = { buyer: Address; count: number };
 type Round = Omit<R.LotteryRound, "userPaid" | "userTickets" | "pot" | "prize"> & { entries: Entry[]; ticket?: bigint };
 type Raffle = Omit<R.TicketRaffle, "userPaid" | "userTickets"> & { entries: Entry[]; ticket?: bigint };
 type Market = Omit<R.Market, "stake"> & { stakes: Map<Address, { higher: bigint; lower: bigint }> };
+/**
+ * `FloorPledge`: what the contract stores. `balance` is what arrived and has not been split yet. An
+ * announced lower share (`next`) takes effect with the first split after its notice, and does not apply
+ * to that split.
+ */
+type Pledge = { address: Address; project: Address; bps: number; next?: { bps: number; at: number }; lockedUntil: number; balance: bigint; totalToFloor: bigint; totalToProject: bigint };
+/** A simulated sale on some other marketplace, which pays the collection's creator earnings. */
+export type OutsideSale = { tokenId: bigint; price: bigint; royalty: bigint; time: number };
 
 /** The Vault's moving lock: floor samples, the daily draw, the weekly release cap, the players' share. */
 type VaultSim = {
@@ -87,6 +98,8 @@ type VaultSim = {
   keeperUpTo: number;
   /** The draw result (by arrival time) whose picks the keeper has already unlocked. */
   keeperUnlocked: number;
+  /** Day index of the last evening on which the keeper split the pledges, plus one. */
+  lastSplitSlot: number;
 };
 
 type State = {
@@ -94,7 +107,18 @@ type State = {
   budget: bigint;
   projectOwed: bigint;
   owner: Map<bigint, Address>;
-  bid: { basePrice: bigint; maxPrice: bigint; lastReset: number; growthBpsPerDay: number; stepDownBps: number };
+  bid: BidConfig & { active: boolean };
+  /** `Vault.minReserveOf`: the lowest price a token of the collection may be auctioned for. */
+  minReserve: bigint;
+  /** The bid's climbs that are over, oldest first, for the chart. */
+  climbs: Climb[];
+  /** The collection's pledges, oldest first. In the demo the visitor is the project behind the collection. */
+  pledges: Pledge[];
+  /** The address other marketplaces pay the collection's creator earnings to. */
+  royaltyReceiver: Address;
+  /** Sales elsewhere so far (the number of the next one), and the latest few. */
+  outsideSaleCount: number;
+  outsideSales: OutsideSale[];
   sales: { price: bigint; time: number }[];
   pushFloor: { price: bigint; updatedAt: number };
   offers: Offer[];
@@ -130,8 +154,6 @@ type State = {
   /** `Vault.unlockFloorOf`: the floor seen when a holding unlocked on its own. */
   unlockFloor: Map<bigint, bigint>;
   houseEvents: HouseEvent[];
-  /** When the bid curve restarted because money reached a budget that could not cover it, and the base it restarted from. */
-  restarts: { time: number; base: bigint }[];
   vault: VaultSim;
 };
 
@@ -143,11 +165,7 @@ const MIN_BET = milli(0.001);
 const PROJECT_SHARE = 1_000n;
 const POINTS_PER_ETH = 2_500n;
 const INITIAL_BID_BASE = milli(0.9);
-/** `BuybackEngine.minBidBpsOf`: no buyback below this share of the current base (the contract's default, a tenth). */
-const MIN_BID_BPS = 1_000n;
-/** `BuybackEngine.minBidOf`: base * bps / 10000. It follows the base down and up. */
-const minBid = () => (s.bid.basePrice * MIN_BID_BPS) / BPS;
-/** How long before the demo starts its seeded bid curve began to climb, in simulated seconds. */
+/** How long before the demo starts its seeded bid began to climb, in simulated seconds. */
 const BID_HEAD_START = (DAY * 4) / 5;
 /** `Games.maxWagerBps`: one wager is at most this share of the free bankroll. */
 const MAX_WAGER_BPS = 100n;
@@ -177,6 +195,14 @@ const KEEPER_AT = 16 * 3_600;
 const KEEPER_GRACE = 8 * 3_600;
 /** The simulated randomness provider answers the unlock draw this long after the request. */
 const DRAW_ANSWER_DELAY = 600;
+/** The collection's creator earnings, and how often a token of it is sold on another marketplace: a sale every 12 real seconds. */
+const ROYALTY_BPS = 500n;
+const OUTSIDE_SALE_EVERY = 2 * 3_600;
+/** The keeper splits a pledge once a day at this time, if at least this much is waiting (keeper/ does the same on a chain). */
+const PLEDGE_FLUSH_AT = 20 * 3_600;
+const PLEDGE_FLUSH_LEAST = milli(0.01);
+/** `FloorPledge.NOTICE_PERIOD`: a lower pledge can take effect this long after it is announced. */
+export const PLEDGE_NOTICE = 30 * DAY;
 const TIERS: R.LicenseTier[] = [
   { tier: 0, price: 0n, duration: 30 * DAY },
   { tier: 1, price: milli(0.1), duration: 90 * DAY },
@@ -222,8 +248,12 @@ export function demoWithholdRandomness(on: boolean) {
   withhold = on;
 }
 
-export function resetDemo() {
+/** False only in tests of other rules: then nothing is sold elsewhere and no royalties arrive by themselves. */
+let outsideMarket = true;
+
+export function resetDemo(options: { outsideSales?: boolean } = {}) {
   withhold = false;
+  outsideMarket = options.outsideSales ?? true;
   startedReal = Date.now();
   seed = 0x5f100d;
   const now = T0;
@@ -232,8 +262,19 @@ export function resetDemo() {
     budget: 5n * ETH,
     projectOwed: 0n,
     owner: new Map(),
-    // the seed: the curve has been climbing from its base for most of a simulated day
-    bid: { basePrice: INITIAL_BID_BASE, maxPrice: milli(1.5), lastReset: now - BID_HEAD_START, growthBpsPerDay: 1_000, stepDownBps: 1_500 },
+    // the seed: the bid has been climbing from its base for most of a simulated day
+    bid: { basePrice: INITIAL_BID_BASE, maxPrice: milli(1.5), fromPrice: INITIAL_BID_BASE, lastReset: now - BID_HEAD_START, growthBpsPerDay: 1_000, stepDownBps: 1_500, active: true },
+    minReserve: 0n,
+    climbs: [],
+    pledges: [
+      // a holder's: anyone can pledge to a collection, and only the project's own is marked as such
+      { address: pledgeAddress(1), project: NPC_A, bps: 10_000, lockedUntil: 0, balance: 0n, totalToFloor: milli(0.75), totalToProject: 0n },
+      // the project's, which receives the collection's royalties
+      { address: pledgeAddress(2), project: DEMO_USER, bps: 5_000, lockedUntil: 0, balance: milli(0.184), totalToFloor: milli(6.4), totalToProject: milli(6.4) },
+    ],
+    royaltyReceiver: pledgeAddress(2),
+    outsideSaleCount: 0,
+    outsideSales: [],
     sales: [
       { price: milli(1.02), time: now - 3_000 },
       { price: milli(0.98), time: now - 2_000 },
@@ -257,7 +298,6 @@ export function resetDemo() {
     licenses: [],
     activity: [],
     block: 100n,
-    restarts: [],
     openWagers: 0n,
     totalShares: 0n,
     userShares: 0n,
@@ -276,6 +316,7 @@ export function resetDemo() {
       unlockBps: new Map(),
       keeperUpTo: now,
       keeperUnlocked: 0,
+      lastSplitSlot: 0,
     },
   };
   // the seed: the house was funded with 50 ETH by a simulated depositor, who holds every share
@@ -368,44 +409,58 @@ function pay(amount: bigint) {
   if (amount > s.balance) fail(`You only have ${wei(s.balance)} of play money left. Reset the demo to start over.`);
   s.balance -= amount;
 }
-/** `BuybackEngine.curvePrice`: where the curve stands, whatever the budget. */
-function curvePrice(now = demoNow()): bigint {
-  const b = s.bid;
-  const price = b.basePrice + (b.basePrice * BigInt(b.growthBpsPerDay) * BigInt(Math.max(0, now - b.lastReset))) / (BPS * BigInt(DAY));
-  return price > b.maxPrice ? b.maxPrice : price;
-}
-/** `BuybackEngine.currentBid`: the curve, limited by what the budget can pay. */
-function currentBid(now = demoNow()): bigint {
-  const curve = curvePrice(now);
-  return curve < s.budget ? curve : s.budget;
+/** `BuybackEngine.curvePrice`: where the climb stands, whatever the budget. */
+const curvePrice = (now = demoNow()): bigint => bidAt(s.bid, now);
+/** `BuybackEngine.currentBid`: the climb, limited by what the budget can pay. */
+const currentBid = (now = demoNow()): bigint => (s.bid.active ? payableBid(curvePrice(now), s.budget) : 0n);
+/** One climb is over and the next begins, from `next.fromPrice` towards `next.basePrice`. */
+function newClimb(end: ClimbEnd, next: Partial<State["bid"]>) {
+  if (s.bid.active) s.climbs.push({ terms: { ...s.bid }, end });
+  Object.assign(s.bid, next, { lastReset: end.time });
 }
 /**
- * `Treasury._credit`: add to the budget and tell the engine. If the budget could not cover the curve
- * until now, the curve restarts from its base (`BuybackEngine.onBudgetIncrease`).
+ * `Treasury._credit`: add to the budget and tell the engine. If the budget did not cover the climb until
+ * now, the budget was the bid, and the climb goes on from there (`BuybackEngine.onBudgetIncrease`):
+ * money arriving never raises the bid by itself.
  */
-/**
- * The base after a sale (`BuybackEngine.sell`): one step below the higher of the sale price and the
- * old base less three steps, and never below 1 wei.
- */
-export function baseAfterSale(price: bigint, base: bigint, stepDownBps: number): bigint {
-  const drop = 3n * BigInt(stepDownBps);
-  let anchor = drop >= BPS ? 0n : (base * (BPS - drop)) / BPS;
-  if (price > anchor) anchor = price;
-  const next = (anchor * (BPS - BigInt(stepDownBps))) / BPS;
-  return next === 0n ? 1n : next;
-}
-function credit(amount: bigint) {
+function credit(amount: bigint, now = demoNow()) {
   if (amount === 0n) return;
-  const now = demoNow();
-  if (s.budget < curvePrice(now)) {
-    // The bid until now was the budget: restart from there if it is above the base, so that money
-    // arriving never lowers the bid.
-    if (s.budget > s.bid.basePrice) s.bid.basePrice = s.budget;
-    s.bid.lastReset = now;
-    s.restarts.push({ time: now, base: s.bid.basePrice });
-    log("Floor bid", "/trade/floor-bid", "The bid curve restarted: money reached a budget that could not cover it");
+  if (s.bid.active && s.budget < curvePrice(now)) {
+    newClimb({ time: now, kind: "money" }, afterLateMoney(s.budget, s.bid.basePrice));
+    log("Floor bid", "/trade/floor-bid", `New money: the bid climbs on from ${wei(s.bid.fromPrice)}, what the budget held`, undefined, now);
   }
   s.budget += amount;
+}
+// ---------------------------------------------------------------- pledges and the royalties they receive
+
+function pledgeAddress(n: number): Address {
+  return addr(0xf1006 * 16 + n);
+}
+/** `FloorPledge.flush`: the pledged share to the budget, the rest to the project. Then an announced lower share whose notice is over takes effect. */
+function flushPledge(p: Pledge, now: number, by?: Address) {
+  splitPledge(p, now, by);
+  if (p.next && now >= p.next.at) Object.assign(p, { bps: p.next.bps, next: undefined });
+}
+function splitPledge(p: Pledge, now: number, by?: Address) {
+  if (p.balance === 0n) return;
+  const toFloor = (p.balance * BigInt(p.bps)) / BPS;
+  const toProject = p.balance - toFloor;
+  p.balance = 0n;
+  p.totalToFloor += toFloor;
+  p.totalToProject += toProject;
+  if (p.project === DEMO_USER) s.balance += toProject;
+  credit(toFloor, now);
+  if (toFloor !== 0n) log("Pledge", "/pledge", `${wei(toFloor)} of royalties reached the floor's budget`, by, now);
+}
+/** A token is sold on another marketplace, which pays the creator earnings to whatever address the project named. */
+function outsideSale(now: number) {
+  const n = s.outsideSaleCount++;
+  const price = (ETH * BigInt(9_700 + (mix(n, 0x5a1e) % 1_900))) / 10_000n;
+  const royalty = (price * ROYALTY_BPS) / BPS;
+  const pledge = s.pledges.find((p) => p.address === s.royaltyReceiver);
+  if (pledge) pledge.balance += royalty;
+  s.outsideSales.unshift({ tokenId: BigInt(30 + (mix(n, 0x70c) % 470)), price, royalty, time: now });
+  s.outsideSales = s.outsideSales.slice(0, 12);
 }
 /** Points are 2,500 per ETH of fee that reached the buyback budget. */
 function creditPoints(who: Address | undefined, feeToBudget: bigint) {
@@ -539,12 +594,6 @@ function releaseToPlayers(h: R.Holding | undefined, now: number, by?: Address) {
   log("Vault", "/vault/raffles", `Holding #${h.id} sent to the players' raffle (vault raffle #${id})`, by, now);
 }
 /**
- * The demo's keeper catches up to `now`, in time order: the draw's answer arrives, the day's floor
- * sample is taken, picked holdings are unlocked and due players' holdings sent to the raffle (each a
- * few hours late, leaving the visitor time to do it), and the next draw is requested. Whatever the
- * visitor already did is skipped.
- */
-/**
  * The demo's other traders keep their bids standing: an offer of theirs that has expired with tokens
  * still wanted is cancelled and posted again for a week, as a real buyer would. Demo time runs fast, so
  * without this the seeded offers would all read "Expired" a quarter of an hour into a visit.
@@ -559,12 +608,32 @@ function renewOtherTradersOffers(now: number) {
   }
 }
 
+/**
+ * The demo's keeper catches up to `now`, in time order: the draw's answer arrives, the day's floor
+ * sample is taken, picked holdings are unlocked and due players' holdings sent to the raffle (each a
+ * few hours late, leaving the visitor time to do it), and the next draw is requested. Tokens are sold
+ * elsewhere, and once a day the royalties are split. Whatever the visitor already did is skipped.
+ */
 function keeper(now = demoNow()) {
   renewOtherTradersOffers(now);
   const v = s.vault;
-  for (let guard = 0; guard < 10_000; guard++) {
+  for (let guard = 0; guard < 100_000; guard++) {
     const from = v.keeperUpTo;
     const steps: [number, () => void][] = [];
+    if (outsideMarket) {
+      const saleAt = T0 + (s.outsideSaleCount + 1) * OUTSIDE_SALE_EVERY;
+      steps.push([saleAt, () => outsideSale(saleAt)]);
+      let evening = Math.max(v.lastSplitSlot, dayOf(from));
+      if (evening * DAY + PLEDGE_FLUSH_AT < from) evening++;
+      const flushAt = evening * DAY + PLEDGE_FLUSH_AT;
+      steps.push([
+        flushAt,
+        () => {
+          v.lastSplitSlot = evening + 1;
+          for (const p of s.pledges) if (p.balance >= PLEDGE_FLUSH_LEAST) flushPledge(p, flushAt);
+        },
+      ]);
+    }
     if (v.draw.pending) {
       const at = v.draw.requestedAt + DRAW_ANSWER_DELAY;
       steps.push([at, () => answerDraw(at)]);
@@ -691,8 +760,9 @@ function executeRedeem(maxSpreadBps: bigint, strict: boolean): bigint {
 const requestView = (amount: bigint, seq: number): HouseRequest => ({ amount, ready: closedThrough(seq), waitingFor: stillOpenBefore(seq) });
 
 function floorBid(): R.FloorBid {
+  keeper();
   const bid = currentBid();
-  return { budget: s.budget, currentBid: bid, curvePrice: curvePrice(), minBid: minBid(), isFillable: bid !== 0n && bid >= minBid(), active: true, ...s.bid, fillCooldown: 0, nextFillAt: 0 };
+  return { budget: s.budget, currentBid: bid, curvePrice: curvePrice(), isFillable: bid >= ENGINE.MIN_PRICE, ...s.bid, onHold: false, minReserve: s.minReserve };
 }
 function holdingsNow(): R.Holding[] {
   keeper();
@@ -714,6 +784,7 @@ function raffleView(r: Raffle): R.TicketRaffle {
 export const demoReads = {
   chainTime: () => demoNow(),
   balance: () => s.balance,
+  ownedTokens: () => demoOwnedTokens(),
   floorBid,
   overview(): R.Overview {
     const now = demoNow();
@@ -732,6 +803,18 @@ export const demoReads = {
       userPoints: s.points.active,
       userPendingPoints: s.points.pending,
     };
+  },
+  pledges(): R.Pledges {
+    keeper();
+    const view = (p: Pledge): R.Pledge => {
+      const toFloor = (p.balance * BigInt(p.bps)) / BPS;
+      return {
+        address: p.address, collection: DEMO_COLLECTION, project: p.project, bps: p.bps, next: p.next && { ...p.next }, lockedUntil: p.lockedUntil,
+        waiting: { toFloor, toProject: p.balance - toFloor }, owedToProject: 0n, totalToFloor: p.totalToFloor, totalToProject: p.totalToProject,
+        byOwner: p.project === DEMO_USER, receivesRoyalty: p.address === s.royaltyReceiver,
+      };
+    };
+    return { pledges: s.pledges.map(view), count: s.pledges.length, collectionOwner: DEMO_USER, royalty: { receiver: s.royaltyReceiver, bps: Number(ROYALTY_BPS) }, userIsSteward: true };
   },
   openOffers: (): R.OpenOffers => {
     renewOtherTradersOffers(demoNow());
@@ -765,7 +848,7 @@ export const demoReads = {
     return {
       holdings, holdingCount: BigInt(s.holdings.length), owner: DEMO_DEPLOYMENT.owner, governanceWindow: 30 * DAY, auctionStartMultiple: 16, auctionHalfLife: DAY, auctionRestartDwell: DAY,
       draw,
-      collections: { [DEMO_COLLECTION.toLowerCase()]: { median: medianFloor(), drawMedian: drawMedianFloor(), samples: v.sampleCount, lastSampleSlot: v.lastSampleSlot, allowance: releaseAllowance(), held: heldCount(), window: { ...v.window } } },
+      collections: { [DEMO_COLLECTION.toLowerCase()]: { median: medianFloor(), drawMedian: drawMedianFloor(), samples: v.sampleCount, lastSampleSlot: v.lastSampleSlot, allowance: releaseAllowance(), held: heldCount(), window: { ...v.window }, playersShare: true } },
       playersShareBps: PLAYERS_SHARE,
     };
   },
@@ -805,7 +888,7 @@ export const demoReads = {
   activity: (): R.ActivityItem[] => s.activity.slice(0, 12),
   fairness: (): R.FairnessStatus => ({
     sources: (["Games", "Lottery", "Ticket raffles", "Vault raffles", "Vault unlock draw"] as const).map((module) => ({ module, provider: DEMO_DEPLOYMENT.randomness, kind: "mock" as const, isMock: true })),
-    anyMock: true, anyUnknown: false, gamesOwner: DEMO_DEPLOYMENT.owner, ownerIsContract: false,
+    anyMock: true, anyUnknown: false, owner: DEMO_DEPLOYMENT.owner, ownerKind: "key",
     games: { edgeBps: EDGE, minBet: MIN_BET, maxExposureBps: 100n, maxTotalExposureBps: 2_000n, refundTimeout: REFUND_TIMEOUT, maxWagerBps: MAX_WAGER_BPS, bankrollShareBps: BANKROLL_SHARE },
     lottery: { feeBps: POT_FEE, minPot: MIN_POT }, ticketRaffle: { feeBps: POT_FEE, minPot: MIN_POT },
   }),
@@ -926,20 +1009,41 @@ const handlers: Record<string, Handler> = {
     log("Marketplace", "/trade/marketplace", `Token #${tokenId} sold for ${wei(offer.price)} (${wei(f)} fee)`, DEMO_USER);
   },
 
+  /** Selling by sending the token to the engine, with the lowest accepted price as the attached data. */
+  safeTransferFrom([, to, tokenId, data]) {
+    if (to !== DEMO_DEPLOYMENT.buybackEngine) fail("The demo only lets you send a token to the floor bid.");
+    if (typeof data !== "string" || data.length !== 66) fail("A token sent to the floor bid must carry the lowest price you accept. Nothing was sent.");
+    handlers.sell([DEMO_COLLECTION, tokenId, BigInt(data as string)], 0n);
+  },
+  configureBid([, basePrice, maxPrice, growthBpsPerDay, stepDownBps, active]) {
+    const base = basePrice as bigint;
+    if (base < ENGINE.MIN_PRICE || base > (maxPrice as bigint) || Number(stepDownBps) > ENGINE.MAX_STEP_DOWN_BPS || Number(growthBpsPerDay) > ENGINE.MAX_GROWTH_BPS_PER_DAY) {
+      fail("Invalid bid: its base must be at least 0.0001 ETH and not above the cap, it can rise by at most 50% of the base a day, and drop by at most 50% after a sale.");
+    }
+    const now = demoNow();
+    // no jump up, and no dip either: the bid goes on from where it stands, or starts from the bottom
+    const standing = currentBid(now);
+    const fromPrice = afterNewTerms(standing, base, Number(stepDownBps) < s.bid.stepDownBps);
+    newClimb({ time: now, kind: "terms" }, { basePrice: base, maxPrice: maxPrice as bigint, fromPrice, growthBpsPerDay: Number(growthBpsPerDay), stepDownBps: Number(stepDownBps), active: active as boolean });
+    log("Floor bid", "/trade/floor-bid", active ? `New terms: the bid ${fromPrice < standing ? "starts again" : "goes on"} from ${wei(fromPrice)}, with a base of ${wei(base)}` : "The bid was paused", DEMO_USER, now);
+  },
+
+  setMinReserve([, minReserve]) {
+    s.minReserve = minReserve as bigint;
+    log("Vault", "/vault/holdings", s.minReserve ? `No token of the collection will be auctioned for less than ${wei(s.minReserve)}` : "The collection's lowest auction price was taken away", DEMO_USER);
+  },
+
   sell([, tokenId, minPrice]) {
     const id = tokenId as bigint;
     if (s.owner.get(id) !== DEMO_USER) fail(`You do not own token #${id}.`);
+    if (!s.bid.active) fail("This is not active for the collection (no floor bid, or no lottery, is configured).");
     const price = currentBid();
-    // a bid below the collection's minimum is not a bid: it would buy a token for dust
-    if (price === 0n || price < minBid()) fail(price === 0n ? "There is nothing to bid with: the collection's buyback budget is empty." : `There is nothing to bid with: the budget can pay ${wei(price)}, below the collection's minimum bid of ${wei(minBid())}.`);
+    if (price < ENGINE.MIN_PRICE) fail("There is nothing to bid with: the collection's buyback budget is empty.");
     if (price < (minPrice as bigint)) fail(`The floor bid is now ${wei(price)}, below your minimum of ${wei(minPrice as bigint)}.`);
     const now = demoNow();
+    newClimb({ time: now, kind: "fill", price }, afterSale(price, s.bid.basePrice, s.bid.stepDownBps));
     s.budget -= price;
     s.balance += price;
-    // A sale limited by a thin budget may be far below the base: it pulls the base down by at most
-    // three steps, so the base follows a falling market without one cheap sale collapsing the curve.
-    s.bid.basePrice = baseAfterSale(price, s.bid.basePrice, s.bid.stepDownBps);
-    s.bid.lastReset = now;
     s.owner.set(id, DEMO_DEPLOYMENT.vault);
     s.sales.push({ price, time: now });
     const vaultId = BigInt(s.holdings.length + 1);
@@ -969,28 +1073,29 @@ const handlers: Record<string, Handler> = {
     const h = s.holdings.find((x) => x.id === vaultId);
     const now = demoNow();
     // `Vault.startAuction`: the owner at once, anyone 30 days after unlocking; and anyone can restart
-    // an oracle-priced auction whose price has reached its reserve without a buyer.
     // an oracle-priced auction that has rested at its reserve for a day without a buyer.
     const restart = !!h && h.status === 3 && !!h.auction && !h.auction.ownerPriced && now >= restartableAt(h.auction);
     if (!h || !(restart || (h.status === 2 && now >= h.unlockedAt + 30 * DAY))) {
       fail(h?.status === 3 ? "The auction is still running: it can be restarted only once its price has rested at the reserve for a day." : "Only the owner can start this auction yet; anyone can 30 days after the holding unlocked.");
     }
-    // the reserve is the higher of the floor and the multiple recorded at unlock (130% after a
-    // governance unlock) of the purchase price; it opens at 16 times that
+    // the reserve is the highest of the floor, the multiple recorded at unlock (130% after a governance
+    // unlock) of the purchase price, and the collection's own minimum; it opens at 16 times that
     const unlockAt = (h.purchasePrice * BigInt(s.vault.unlockBps.get(h.id) ?? VAULT.UNLOCK_START_BPS)) / BPS;
-    const reserve = salesFloor() > unlockAt ? salesFloor() : unlockAt;
+    const reserve = [salesFloor(), unlockAt, s.minReserve].reduce((a, b) => (b > a ? b : a));
     // ...or at 16 times the floor seen when the holding unlocked on its own, if that is higher
     const seen = s.unlockFloor.get(h.id) ?? 0n;
     const opening = 16n * (seen > reserve ? seen : reserve);
     h.status = 3;
-    h.auction = { startPrice: opening, endPrice: reserve, startTime: now, currentPrice: 0n, atReserve: false, ownerPriced: false };
-    log("Floor bid", "/vault/holdings", `Auction for vault holding #${vaultId} ${restart ? "restarted" : "started"} at ${wei(opening)}`, DEMO_USER);
+    // announced a day ahead, so nobody can start an auction and buy from it in one go
+    h.auction = { startPrice: opening, endPrice: reserve, startTime: now + VAULT.AUCTION_NOTICE, currentPrice: 0n, atReserve: false, ownerPriced: false };
+    log("Floor bid", "/vault/holdings", `Auction for vault holding #${vaultId} announced: it opens in a day at ${wei(opening)}`, DEMO_USER);
   },
   buy([vaultId, count], value) {
     // Vault.buy(vaultId) and TicketRaffle.buy(raffleId, count) share a name; the address tells them apart.
     void count;
     const h = s.holdings.find((x) => x.id === vaultId);
     if (!h?.auction || h.status !== 3) fail("This holding is not in an auction.");
+    if (demoNow() < h.auction.startTime) fail(`Too early: possible from ${dateTime(h.auction.startTime)}.`);
     const price = auctionPrice(h.auction);
     if (value < price) fail(`The auction price is ${wei(price)} but only ${wei(value)} was sent.`);
     pay(price);
@@ -1078,8 +1183,56 @@ const handlers: Record<string, Handler> = {
   },
 };
 
+/** The functions of a pledge (`FloorPledge`), whichever of them is called. */
+const pledgeHandlers: Record<string, (pledge: Pledge, args: readonly unknown[]) => void> = {
+  flush: (p) => flushPledge(p, demoNow(), DEMO_USER),
+  setPledge(p, [bps]) {
+    if (p.project !== DEMO_USER) fail("Only the account that controls this pledge can do this.");
+    const next = Number(bps);
+    if (next > 10_000) fail("The share must be between 0.01% and 100%.");
+    const now = demoNow();
+    if (next < p.bps && now < p.lockedUntil) fail(`This pledge is locked: its share cannot be lowered before ${dateTime(p.lockedUntil)}.`);
+    flushPledge(p, now, DEMO_USER); // what is already here is split under the share it arrived under
+    if (next >= p.bps) {
+      const raised = next > p.bps;
+      Object.assign(p, { bps: next, next: undefined });
+      return log("Pledge", "/pledge", raised ? `The pledge was raised to ${next / 100}%` : `The pledge stays at ${next / 100}%`, DEMO_USER);
+    }
+    p.next = { bps: next, at: now + PLEDGE_NOTICE };
+    log("Pledge", "/pledge", `A lower pledge of ${next / 100}% was announced for ${dateTime(now + PLEDGE_NOTICE)}`, DEMO_USER);
+  },
+  lockPledge(p, [until]) {
+    if (p.project !== DEMO_USER) fail("Only the account that controls this pledge can do this.");
+    const at = Number(until);
+    if (at <= demoNow() || at <= p.lockedUntil) fail("Invalid lock time: a lock must end in the future, and can be extended but never shortened.");
+    flushPledge(p, demoNow(), DEMO_USER);
+    Object.assign(p, { next: undefined, lockedUntil: at });
+    log("Pledge", "/pledge", `The pledge was locked until ${dateTime(at)}`, DEMO_USER);
+  },
+};
+
 /** Handlers of functions whose name exists on more than one contract, keyed by contract address. */
 const byContract: Record<string, Record<string, Handler>> = {
+  [DEMO_DEPLOYMENT.treasury]: {
+    /** `Treasury.deposit`: a gift to the collection's budget. */
+    deposit(_args, value) {
+      if (value === 0n) fail("The price must be greater than zero.");
+      pay(value);
+      credit(value);
+      log("Floor bid", "/trade/floor-bid", `${wei(value)} was given to the floor's budget`, DEMO_USER);
+    },
+  },
+  [DEMO_DEPLOYMENT.floorPledgeFactory]: {
+    /** `FloorPledgeFactory.create`. The demo then does the project's last step for it: the marketplaces pay the new address. */
+    create([, bps, lockedUntil]) {
+      const share = Number(bps);
+      if (share < 1 || share > 10_000) fail("The share must be between 0.01% and 100%.");
+      const address = pledgeAddress(s.pledges.length + 1);
+      s.pledges.push({ address, project: DEMO_USER, bps: share, lockedUntil: Number(lockedUntil), balance: 0n, totalToFloor: 0n, totalToProject: 0n });
+      s.royaltyReceiver = address;
+      log("Pledge", "/pledge", `New pledge: ${share / 100}% of what it receives goes to the floor`, DEMO_USER);
+    },
+  },
   [DEMO_DEPLOYMENT.games]: {
     /** `Games.refund`: return the wager of a bet whose randomness never arrived; betting then pauses. */
     refund([requestId]) {
@@ -1186,7 +1339,7 @@ const byContract: Record<string, Record<string, Handler>> = {
       const r = s.raffles.find((x) => x.id === id) ?? fail("This raffle does not exist.");
       const n = Number(count);
       if (r.status !== 1 || demoNow() >= r.endTime) fail("Ticket sales for this raffle have ended.");
-      if (n < 1 || n > r.maxTickets - r.ticketsSold) fail(`Only ${r.maxTickets - r.ticketsSold} ticket(s) are left (and at least one must be bought).`);
+      if (n < 1 || n > r.maxTickets - r.ticketsSold) fail(`Tickets left: ${r.maxTickets - r.ticketsSold}. Buy at least one, and no more than that.`);
       const cost = r.ticketPrice * BigInt(n);
       if (value !== cost) fail(`The payment must be exactly ${wei(cost)}.`);
       pay(cost);
@@ -1276,9 +1429,12 @@ const byContract: Record<string, Record<string, Handler>> = {
 export async function demoWrite(call: Call): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 350));
   keeper();
+  const pledge = s.pledges.find((p) => p.address === call.address);
+  const ofPledge = pledge && pledgeHandlers[call.functionName];
   const handler = byContract[call.address]?.[call.functionName] ?? handlers[call.functionName];
-  if (!handler) fail(`"${call.functionName}" is not part of the demo.`);
-  handler(call.args, call.value ?? 0n);
+  if (pledge ? !ofPledge : !handler) fail(`"${call.functionName}" is not part of the demo.`);
+  if (pledge) ofPledge!(pledge, call.args);
+  else handler(call.args, call.value ?? 0n);
   s.block += 1n;
   changed();
 }
@@ -1288,19 +1444,19 @@ export async function demoWrite(call: Call): Promise<void> {
 
 /** Simulated time at which this run of the demo started. */
 export const demoStartedAt = (): number => T0;
-/** The base price the bid curve started this run of the demo from. */
-export const demoBidStart = (): { time: number; base: bigint } => ({ time: T0 - BID_HEAD_START, base: INITIAL_BID_BASE });
-/** What ended each climb of the bid curve so far, oldest first: sales into the bid and curve restarts. */
-export const demoBidEvents = (): ({ time: number; kind: "fill"; price: bigint } | { time: number; kind: "restart"; base: bigint })[] =>
-  [...demoBidFills().map((f) => ({ time: f.time, kind: "fill" as const, price: f.price })), ...s.restarts.map((r) => ({ time: r.time, kind: "restart" as const, base: r.base }))].sort((a, b) => a.time - b.time);
+/** The bid's climbs that are over, oldest first: the terms of each, and the sale, the late money or the new terms that ended it. */
+export const demoBidClimbs = (): readonly Climb[] => s.climbs;
 /** Tokens of the demo collection the visitor holds, lowest id first. */
 export const demoOwnedTokens = (): bigint[] => [...s.owner].filter(([, owner]) => owner === DEMO_USER).map(([id]) => id).sort((a, b) => (a < b ? -1 : 1));
 /** Every sale into the floor bid since the demo started, oldest first: each one created a vault holding. */
 export const demoBidFills = (): { time: number; price: bigint; tokenId: bigint; vaultId: bigint }[] =>
   s.holdings.filter((h) => h.acquiredAt >= T0).map((h) => ({ time: h.acquiredAt, price: h.purchasePrice, tokenId: h.tokenId, vaultId: h.id }));
+/** The latest sales on other marketplaces, newest first: where the royalties in the pledge come from. */
+export function demoOutsideSales(): OutsideSale[] {
+  keeper();
+  return [...s.outsideSales];
+}
 /** The activity log, newest first, up to `limit` entries (the overview read returns the first 12). */
-/** Times the bid curve restarted because money reached a budget that could not cover it, oldest first. */
-export const demoCurveRestarts = (): number[] => s.restarts.map((r) => r.time);
 export const demoActivityFeed = (limit = 40): R.ActivityItem[] => s.activity.slice(0, limit);
 
 // Last, once every helper above exists.

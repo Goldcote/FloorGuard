@@ -15,6 +15,10 @@ Moving lock (now):
   * at most 5% of the collection's holdings (at least one token) unlock in any 7 days;
   * one purchase in five is set aside for players: raffled after 30 days, and back in circulation 37 days
     later (7-day announcement, 30-day vesting). Raffles are modelled as giving the token away.
+
+The last table is the core that would be deployed first: no marketplace fee and no players' share, but a pledged
+part of the royalties on every sale that pays them, wherever it happens. Everything it buys leaves the vault by
+auction only.
 """
 import math
 import statistics
@@ -22,6 +26,8 @@ import numpy as np
 
 SUPPLY = 10_000
 YEARS = 3
+PATHS = (("flat, vol 80%", 0.0, 0.8), ("flat, vol 30%", 0.0, 0.3), ("rising +60%/yr", 0.6, 0.8),
+         ("falling -60%/yr", -0.6, 0.8))
 
 
 def ramp(age, start, end):
@@ -32,14 +38,14 @@ def ramp(age, start, end):
     return start + (end - start) * (age - 90) / 275
 
 
-def run(mu, sigma, moving, seed, turnover=1.0, share=0.25):
+def run(mu, sigma, moving, seed, turnover=1.0, share=0.25, fee=0.02, players_share=2_000):
     rng = np.random.default_rng(seed)
     draw_rng = np.random.default_rng(seed + 10_000)
     F = 1.0
     floors = []
     budget = 0.0
     lots = []  # dict(price, t0, units, unlocked_day or None, players)
-    released = to_players = 0.0
+    released = to_players = bought = 0.0
     weekly = {}
     unlock_ages = []
     window_start, window_cap, window_used = None, 0.0, 0.0
@@ -48,7 +54,7 @@ def run(mu, sigma, moving, seed, turnover=1.0, share=0.25):
         F *= math.exp((mu - sigma ** 2 / 2) / 365 + sigma * math.sqrt(1 / 365) * rng.standard_normal())
         floors.append(F)
         median = statistics.median_low(floors[-30:]) if len(floors) >= 15 else None
-        budget += 0.02 * turnover * share * SUPPLY * F / 365
+        budget += fee * turnover * share * SUPPLY * F / 365
         held = sum(l["units"] for l in lots)
         keep = []
         for l in lots:
@@ -81,17 +87,19 @@ def run(mu, sigma, moving, seed, turnover=1.0, share=0.25):
         if budget > 0:
             players = False
             if moving:
-                credit += 2_000
+                credit += players_share
                 if credit >= 10_000:
                     credit -= 10_000
                     players = True
             lots.append(dict(price=F, t0=day, units=budget / F, unlocked=None, players=players))
+            bought += budget / F
             budget = 0.0
     held = sum(l["units"] for l in lots)
     # held for over a year and still locked: the "never unlocks" problem
     old = [l for l in lots if not l["players"] and YEARS * 365 - l["t0"] >= 365 and l["unlocked"] is None]
     return dict(
         held=held,
+        bought=bought,
         released=released,
         to_players=to_players,
         stuck_share=sum(l["units"] for l in old) / held if held else 0.0,
@@ -120,14 +128,36 @@ def size_table():
     print()
 
 
+def core_table():
+    print("Core: pledged royalties, no players' share, three years, moving lock, volatility 80%")
+    print(f"{'paying sales/yr':>15} {'pledged part':>12} | {'bought with royalties':>21} {'held: flat':>10} {'+60%/yr':>8} {'-60%/yr':>8}")
+    for sales, part in ((1_000, 0.025), (1_000, 0.05), (5_000, 0.025), (5_000, 0.05)):
+        held = [
+            avg(mu=mu, sigma=0.8, moving=True, turnover=sales / SUPPLY, share=1.0, fee=part, players_share=0)["held"]
+            for mu in (0.0, 0.6, -0.6)
+        ]
+        print(f"{sales:>15,} {100 * part:11.1f}% | {sales * part * YEARS:21.0f} {held[0]:10.0f} {held[1]:8.0f} {held[2]:8.0f}")
+    print("'pledged part': the royalty times the share of it that is pledged, so 2.5% is half of a 5% royalty.")
+    print("'held': tokens the vault holds at the end, in a flat, a rising and a falling market. What an auction")
+    print("earns buys again, so the vault lets go of tokens and takes others in at the same time.")
+    print()
+    print("Core, 5,000 paying sales a year with 2.5% of each pledged: the old lock against the moving one")
+    print(f"{'path':<17} {'rule':<7} {'held':>5} {'auctioned':>9} {'locked >1 yr':>13} {'peak week':>9}")
+    for label, mu, sigma in PATHS:
+        for moving in (False, True):
+            r = avg(mu=mu, sigma=sigma, moving=moving, turnover=0.5, share=1.0, fee=0.025, players_share=0)
+            print(f"{label:<17} {'moving' if moving else 'fixed':<7} {r['held']:5.0f} {r['released']:9.0f}"
+                  f" {100 * r['stuck_share']:12.0f}% {r['peak_week']:9.0f}")
+    print()
+
+
 if __name__ == "__main__":
     size_table()
-    paths = (("flat, vol 80%", 0.0, 0.8), ("flat, vol 30%", 0.0, 0.3), ("rising +60%/yr", 0.6, 0.8),
-             ("falling -60%/yr", -0.6, 0.8))
+    core_table()
     print("turnover 1.0, share 25%, three years, 40 seeds; tokens are of a 10,000 supply")
     print(f"{'path':<17} {'rule':<7} {'off market':>10} {'auctioned':>9} {'to players':>10} {'locked >1 yr':>14}"
           f" {'peak week':>9} {'unlock age':>10} {'spread':>7}")
-    for label, mu, sigma in paths:
+    for label, mu, sigma in PATHS:
         for moving in (False, True):
             r = avg(mu=mu, sigma=sigma, moving=moving)
             print(f"{label:<17} {'moving' if moving else 'fixed':<7} {r['held']:10.1f} {r['released']:9.1f}"

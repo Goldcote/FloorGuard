@@ -1,155 +1,35 @@
-// End-to-end against a local anvil on port 8547. Skips when anvil is not running:
+// End-to-end on a chain of its own (see local.ts). Skipped where Foundry is not installed.
 //
-//   anvil --port 8547
-//   npm test
-//
-// The test snapshots the chain, deploys the protocol with script/Deploy.s.sol, seeds it, and plays about
-// six months of protocol life against the keeper. The keeper signs with anvil key #1, which owns nothing;
-// everything that needs the owner (anvil key #0), a player or the mock randomness is done by the test.
-//
-// script/SeedLocal.s.sol is not used: it reverts with InvalidDuration against the current
-// PredictionMarket (it asks for a 6-hour betting period on a 1-day market). The same seeding is done
-// here with viem.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// The test deploys all of the protocol, sets it up, and plays about six months of protocol life against the
+// keeper. The keeper signs with anvil key #1, which owns nothing; everything that needs the owner (anvil key
+// #0), a player or the mock randomness is done by the test. At the end the keeper gets the state that
+// script/SeedLocal.s.sol leaves behind. integration-core.test.ts is about a deployment without the optional
+// modules.
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type Abi,
-  type Address,
-  type Hex,
-  createTestClient,
-  createWalletClient,
-  encodeAbiParameters,
-  getAddress,
-  http,
-  keccak256,
-  parseEther,
-  publicActions,
-  zeroAddress,
-} from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { type Address, type Hex, encodeAbiParameters, getAddress, keccak256, parseEther, zeroAddress } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Deployment, makeChain, namedOutputs, parseDeployment } from "../src/chain.ts";
-import { KEEPER_DIR, REPO_DIR, loadConfig } from "../src/config.ts";
-import type { Ctx } from "../src/context.ts";
+import { ALLOWED_SELECTORS } from "../src/allowlist.ts";
+import type { Deployment } from "../src/chain.ts";
+import { loadConfig } from "../src/config.ts";
 import { silentLogger } from "../src/logger.ts";
-import { EXIT, createContext, runOnce, watch } from "../src/runner.ts";
-import type { ActionResult, RunReport } from "../src/types.ts";
-
-const RPC = "http://127.0.0.1:8547";
-const CHAIN_ID = 31337;
-// anvil's well-known development keys (accounts 0 to 3); they are public and hold nothing anywhere else
-const KEYS = {
-  owner: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
-  keeper: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
-  alice: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
-  bob: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
-} as const;
-
-const chain = makeChain({ chainId: CHAIN_ID, rpcUrl: RPC });
-const test = createTestClient({ chain, mode: "anvil", transport: http(RPC), pollingInterval: 50 }).extend(publicActions);
-
-async function anvilIsUp(): Promise<boolean> {
-  try {
-    const response = await fetch(RPC, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
-      signal: AbortSignal.timeout(1_500),
-    });
-    const body = (await response.json()) as { result?: string };
-    return Number(body.result) === CHAIN_ID;
-  } catch {
-    return false;
-  }
-}
-
-function forgeIsInstalled(): boolean {
-  try {
-    execFileSync("forge", ["--version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const ready = (await anvilIsUp()) && forgeIsInstalled();
-if (!ready) console.warn("integration test skipped: no anvil on port 8547 (run `anvil --port 8547`) or no forge");
-
-const artifact = (name: string) =>
-  JSON.parse(readFileSync(join(REPO_DIR, "out", `${name}.sol`, `${name}.json`), "utf8")) as { abi: Abi; bytecode: { object: Hex } };
+import { EXIT, createContext, watch } from "../src/runner.ts";
+import type { RunReport } from "../src/types.ts";
+import { KEYS, Local, calls, findings, hasFoundry, only, results } from "./local.ts";
 
 const DAY = 86_400;
 
-describe.skipIf(!ready)("keeper against anvil", () => {
-  const accounts = Object.fromEntries(Object.entries(KEYS).map(([name, key]) => [name, privateKeyToAccount(key)])) as Record<
-    keyof typeof KEYS,
-    ReturnType<typeof privateKeyToAccount>
-  >;
-  const wallet = createWalletClient({ chain, transport: http(RPC) });
-
-  let snapshot: Hex;
-  let dir: string;
+describe.skipIf(!hasFoundry)("keeper against anvil", () => {
+  const local = new Local();
+  const { accounts, send, read, struct, warp, warpTo } = local;
+  let test: Local["test"];
   let d: Deployment;
   let nft: Address;
   let vaultRandomness: Address;
-  const abi: Record<string, Abi> = {};
-  const gas: Record<string, bigint[]> = {};
 
-  /** Send a transaction as one of the test accounts and wait for it. */
-  async function send(who: keyof typeof KEYS, to: Address, abiName: string, functionName: string, args: unknown[] = [], value = 0n) {
-    const hash = await wallet.writeContract({ account: accounts[who], chain, address: to, abi: abi[abiName]!, functionName, args, value });
-    const receipt = await test.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error(`${abiName}.${functionName} reverted`);
-    return receipt;
-  }
-  const read = <T>(to: Address, abiName: string, functionName: string, args: unknown[] = []) =>
-    test.readContract({ address: to, abi: abi[abiName]!, functionName, args }) as Promise<T>;
-  const struct = async <T>(to: Address, abiName: string, functionName: string, args: unknown[]) =>
-    namedOutputs(abi[abiName]!, functionName, await read(to, abiName, functionName, args)) as T;
-  const warp = async (seconds: number) => {
-    await test.increaseTime({ seconds });
-    await test.mine({ blocks: 1 });
-  };
-  const warpTo = async (timestamp: bigint) => {
-    const now = (await test.getBlock()).timestamp;
-    if (timestamp > now) await warp(Number(timestamp - now));
-  };
-
-  /** Task switches that leave only the named tasks on. */
-  const only = (...tasks: string[]) =>
-    Object.fromEntries(
-      ["PREDICTION", "POINTS", "VAULT_RAFFLE", "LOTTERY", "TICKET_RAFFLE", "GAMES", "VAULT", "MONITOR"].map((t) => [`KEEPER_TASK_${t}`, tasks.includes(t) ? "on" : "off"]),
-    );
-
-  /** A keeper as a fresh process would be: new context, state from the chain (and the cache file, if any). */
-  async function keeper(overrides: Record<string, string> = {}, key: Hex | null = KEYS.keeper): Promise<{ ctx: Ctx; report: RunReport }> {
-    const env: Record<string, string> = {
-      KEEPER_RPC_URL: RPC,
-      KEEPER_CHAIN_ID: String(CHAIN_ID),
-      KEEPER_DEPLOYMENT_FILE: join(dir, "deployment.json"),
-      // Off unless a test turns it on: once the oracle has a fresh price it samples the floor every day,
-      // which would add a call to every pass of the tests about other contracts.
-      KEEPER_TASK_VAULT: "off",
-      KEEPER_MAX_SPEND_PER_RUN_ETH: "1",
-      KEEPER_MAX_SPEND_PER_DAY_ETH: "5",
-      KEEPER_TX_TIMEOUT_SECONDS: "20",
-      ...overrides,
-    };
-    if (key) env.KEEPER_PRIVATE_KEY = key;
-    const ctx = await createContext(loadConfig(env), silentLogger);
-    const report = await runOnce(ctx);
-    for (const task of report.tasks) {
-      for (const r of task.results) {
-        if (r.status === "confirmed") (gas[`${r.action.contract}.${r.action.functionName}`] ??= []).push(r.gasUsed!);
-      }
-    }
-    return { ctx, report };
-  }
-  const results = (report: RunReport): ActionResult[] => report.tasks.flatMap((t) => t.results);
-  const calls = (report: RunReport) => results(report).map((r) => `${r.action.contract}.${r.action.functionName}:${r.status}`);
-  const findings = (report: RunReport) => report.tasks.flatMap((t) => t.findings);
+  // The vault task is off unless a test turns it on: once the oracle has a fresh price it samples the floor
+  // every day, which would add a call to every pass of the tests about other contracts.
+  const keeper = (overrides: Record<string, string> = {}, key?: Hex | null) => local.keeper({ KEEPER_TASK_VAULT: "off", ...overrides }, key);
 
   /** One floor-type sale on the marketplace: `buyer` bids on the collection, the owner sells `tokenId`. */
   async function trade(buyer: "alice" | "bob", tokenId: bigint, price: bigint) {
@@ -160,47 +40,29 @@ describe.skipIf(!ready)("keeper against anvil", () => {
   }
 
   beforeAll(async () => {
-    snapshot = await test.snapshot();
-    dir = mkdtempSync(join(tmpdir(), "floorguard-keeper-"));
-
-    // Deploy with the repository's own script. It writes deployments/31337.json; the keeper under test
-    // reads a copy, and whatever was in that file before is put back.
-    const file = join(REPO_DIR, "deployments", "31337.json");
-    const before = existsSync(file) ? readFileSync(file, "utf8") : null;
-    try {
-      execFileSync(
-        "forge",
-        ["script", "script/Deploy.s.sol", "--rpc-url", RPC, "--broadcast", "--private-key", KEYS.owner],
-        { cwd: REPO_DIR, stdio: "pipe", env: { ...process.env, OWNER: "", TIMELOCK_DELAY: "", VRF_COORDINATOR: "" } },
-      );
-      const json = readFileSync(file, "utf8");
-      writeFileSync(join(dir, "deployment.json"), json);
-      d = parseDeployment(JSON.parse(json));
-      vaultRandomness = getAddress((JSON.parse(json) as { vaultRandomness: string }).vaultRandomness);
-    } finally {
-      if (before !== null) writeFileSync(file, before);
-      else if (existsSync(file)) unlinkSync(file);
-    }
-
-    for (const name of ["MockNFT", "MockRandomness", "Marketplace", "Treasury", "BuybackEngine", "PushFloorOracle", "PredictionMarket", "Games", "TicketRaffle", "Lottery", "Vault", "VaultRaffle", "Points"]) {
-      abi[name] = artifact(name).abi;
-    }
+    await local.startChain();
+    local.deploy("full");
+    ({ test, d } = local);
+    vaultRandomness = getAddress(local.json.vaultRandomness as string);
 
     // ---- seed: what script/SeedLocal.s.sol sets up, plus players other than the owner
     // The few points this test earns could never outweigh a prize's cost: turn off the check that scales
-    // a raffle's minimum points with what the Vault paid for the prize, where the contract has it.
-    if (abi.VaultRaffle!.some((i) => i.type === "function" && i.name === "setPointsPerPrizeWei")) {
-      await send("owner", d.vaultRaffle, "VaultRaffle", "setPointsPerPrizeWei", [0n]);
-    }
-    const deployHash = await wallet.deployContract({ account: accounts.owner, chain, abi: abi.MockNFT!, bytecode: artifact("MockNFT").bytecode.object });
-    nft = getAddress((await test.waitForTransactionReceipt({ hash: deployHash })).contractAddress!);
+    // a raffle's minimum points with what the Vault paid for the prize.
+    await send("owner", d.vaultRaffle, "VaultRaffle", "setPointsPerPrizeWei", [0n]);
+    nft = await local.create("MockNFT");
     for (let tokenId = 1n; tokenId <= 10n; tokenId++) await send("owner", nft, "MockNFT", "mint", [accounts.owner.address, tokenId]);
     for (const operator of [d.marketplace, d.buybackEngine, d.ticketRaffle]) {
       await send("owner", nft, "MockNFT", "setApprovalForAll", [operator, true]);
     }
     await send("owner", d.marketplace, "Marketplace", "setCollectionSupport", [nft, true]);
+    // this collection takes part in the players' share: every fifth purchase becomes a prize
+    await send("owner", d.vault, "Vault", "setPlayersCollection", [nft, true]);
     await send("owner", d.buybackEngine, "BuybackEngine", "configureBid", [nft, parseEther("0.9"), parseEther("1.5"), 1_000, 500, true]);
     await send("owner", d.treasury, "Treasury", "deposit", [nft], parseEther("5"));
+    // the bid opens at 0.0001 ETH and doubles every six hours: 13 doublings and 2,131 seconds to 0.9 ETH
+    expect(await read<bigint>(d.buybackEngine, "BuybackEngine", "currentBid", [nft])).toBe(parseEther("0.0001"));
+    await warp(13 * 6 * 3_600 + 2_131);
+    expect(await read<bigint>(d.buybackEngine, "BuybackEngine", "currentBid", [nft])).toBe(parseEther("0.9"));
 
     // a prediction market: one hour of betting, settles after a day
     await send("owner", d.pushFloorOracle, "PushFloorOracle", "setReporter", [accounts.owner.address, true]);
@@ -229,21 +91,14 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     await send("owner", d.lottery, "Lottery", "setConfig", [nft, parseEther("0.01"), BigInt(7 * DAY), true]);
     await send("alice", d.lottery, "Lottery", "buy", [nft, 5], parseEther("0.05"));
 
-    // a vault holding: the owner sells token 1 into the floor bid at 0.9 ETH
+    // a vault holding: the owner sells token 1 into the floor bid, at its base of 0.9 ETH
     await send("owner", d.buybackEngine, "BuybackEngine", "sell", [nft, 1n, 0n]);
 
     // fees, and so pending points, for bob and the owner
     await trade("bob", 2n, parseEther("1"));
   }, 300_000);
 
-  afterAll(async () => {
-    if (snapshot) await test.revert({ id: snapshot });
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    const rows = Object.entries(gas)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([call, used]) => `${call.padEnd(26)} ${used.map(String).join(", ")}`);
-    console.log(["gas used per keeper action (anvil):", ...rows].join("\n"));
-  });
+  afterAll(() => local.stop());
 
   it("is not the owner and sends nothing in dry-run", async () => {
     expect(accounts.keeper.address).not.toBe(d.owner);
@@ -313,9 +168,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     await warp(DAY);
     const ctx = await createContext(
       loadConfig({
-        KEEPER_RPC_URL: RPC,
-        KEEPER_CHAIN_ID: String(CHAIN_ID),
-        KEEPER_DEPLOYMENT_FILE: join(dir, "deployment.json"),
+        ...local.env(),
         KEEPER_PRIVATE_KEY: KEYS.keeper,
         // a long poll interval: only the oracle's event or the fast poll for a waiting market can be this quick
         KEEPER_POLL_SECONDS: "600",
@@ -352,7 +205,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(calls((await keeper()).report)).toEqual([]);
 
     // the mock provider answers: ticket 0 belongs to alice
-    await send("bob", d.ticketRaffleRandomness, "MockRandomness", "fulfill", [1n, 0n]);
+    await send("bob", d.ticketRaffleRandomness!, "MockRandomness", "fulfill", [1n, 0n]);
     const settled = await keeper();
     expect(calls(settled.report)).toEqual(["ticketRaffle.settle:confirmed"]);
     expect((await struct<{ status: number }>(d.ticketRaffle, "TicketRaffle", "raffles", [1n])).status).toBe(4); // Settled
@@ -365,7 +218,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(calls(report)).toEqual(["lottery.draw:confirmed"]);
     expect((await struct<{ status: number }>(d.lottery, "Lottery", "rounds", [1n])).status).toBe(2); // Drawing
 
-    await send("bob", d.lotteryRandomness, "MockRandomness", "fulfill", [1n, 3n]);
+    await send("bob", d.lotteryRandomness!, "MockRandomness", "fulfill", [1n, 3n]);
     const round = await struct<{ status: number; winner: Address }>(d.lottery, "Lottery", "rounds", [1n]);
     expect(round.status).toBe(3); // Won
     expect(round.winner).toBe(accounts.alice.address);
@@ -382,9 +235,11 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(await read<boolean>(d.vault, "Vault", "isPlayersHolding", [1n])).toBe(false);
 
     // Passes two hours into a sample interval, so that a pass and the checks after it share one interval.
-    // The first interval that starts after the lock has ended is the first whose draw the holding is in.
+    // The first such moment after the lock has ended is the first whose draw the holding is in. It is on
+    // the day the lock ends when that is before 02:00 UTC, which depends on when the test is run.
     const day = BigInt(DAY);
-    const eligible = lockedUntil - (lockedUntil % day) + day + 7_200n;
+    const sameDay = lockedUntil - (lockedUntil % day) + 7_200n;
+    const eligible = sameDay >= lockedUntil ? sameDay : sameDay + day;
     const first = eligible - 16n * day;
     for (let tokenId = 100n; tokenId < 130n; tokenId++) await send("owner", nft, "MockNFT", "mint", [accounts.owner.address, tokenId]);
     let token = 100n;
@@ -395,11 +250,11 @@ describe.skipIf(!ready)("keeper against anvil", () => {
       await warpTo(at);
       const sales = at === first ? 3 : (at - first) / day % 2n === 0n ? 1 : 0;
       for (let i = 0; i < sales; i++) await trade("bob", token++, parseEther("1.3"));
-      const { report } = await keeper(only("VAULT"));
+      const { report } = await keeper(only("vault"));
       expect(calls(report), `day ${(at - acquiredAt) / day}`).toEqual(["vault.sampleFloor:confirmed"]);
       // a second pass in the same interval has nothing to do
       if (at === first) {
-        expect(calls((await keeper(only("VAULT"))).report)).toEqual([]);
+        expect(calls((await keeper(only("vault"))).report)).toEqual([]);
         expect((await read<readonly [boolean, bigint]>(d.vault, "Vault", "medianFloor", [nft]))[0]).toBe(false);
       }
     }
@@ -411,7 +266,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     const draw = async (at: bigint, sales: number) => {
       await warpTo(at);
       for (let i = 0; i < sales; i++) await trade("bob", token++, parseEther("1.3"));
-      const { report } = await keeper(only("VAULT"));
+      const { report } = await keeper(only("vault"));
       expect(calls(report)).toEqual(["vault.sampleFloor:confirmed", "vault.requestUnlockRound:confirmed"]);
       const [usable, median] = await read<readonly [boolean, bigint]>(d.vault, "Vault", "medianFloor", [nft]);
       expect(usable).toBe(true);
@@ -433,7 +288,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     while (roll(miss, 1n) < today.chance) miss++;
     await send("alice", vaultRandomness, "MockRandomness", "fulfill", [today.requestId, miss]);
     expect(await read<boolean>(d.vault, "Vault", "isPicked", [1n])).toBe(false);
-    const missed = await keeper(only("VAULT"));
+    const missed = await keeper(only("vault"));
     expect(calls(missed.report)).toEqual([]);
     expect(findings(missed.report).some((f) => f.code === "waiting_for_draw")).toBe(true);
 
@@ -472,13 +327,13 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     const h5 = await holding(5n);
     expect(BigInt(h5.lockedUntil) - BigInt(h5.acquiredAt)).toBe(30n * day);
     // nothing to do for them yet: holdings 2 to 4 are in their minimum lock, holding 5 in its players' lock
-    const waiting = await keeper(only("VAULT"));
+    const waiting = await keeper(only("vault"));
     expect(calls(waiting.report)).toEqual([]);
     expect(waiting.report.tasks.find((t) => t.task === "vault")!.metrics).toMatchObject({ locked: 4, forPlayers: 1, unlocked: 1 });
   }, 120_000);
 
   it("flushes points before a vault raffle can be drawn, draws it, and delivers the prize once it has vested", async () => {
-    const cache = { KEEPER_CACHE_FILE: join(dir, "cache.json") };
+    const cache = { KEEPER_CACHE_FILE: join(local.dir, "cache.json") };
     await send("owner", d.vault, "Vault", "sendToRaffle", [1n]);
     const raffle = await struct<{ drawAfter: number }>(d.vaultRaffle, "VaultRaffle", "raffles", [1n]);
 
@@ -514,7 +369,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
 
     // the randomness arrives; the first registered holder owns point 0
     const requestId = await read<bigint>(d.vaultRaffle, "VaultRaffle", "currentRequest", [1n]);
-    await send("alice", d.randomness, "MockRandomness", "fulfill", [requestId, 0n]);
+    await send("alice", d.randomness!, "MockRandomness", "fulfill", [requestId, 0n]);
     const won = await struct<{ status: number; winner: Address }>(d.vaultRaffle, "VaultRaffle", "raffles", [1n]);
     expect(won.status).toBe(3); // Won
     const claimableAt = await read<bigint>(d.vaultRaffle, "VaultRaffle", "claimableAt", [1n]);
@@ -537,7 +392,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
 
     // one second before it vests: nothing; at claimableAt: delivered
     await warpTo(claimableAt - 2n);
-    expect(calls((await keeper({ ...cache, ...only("VAULT_RAFFLE") })).report)).toEqual([]);
+    expect(calls((await keeper({ ...cache, ...only("vaultRaffle") })).report)).toEqual([]);
     await warpTo(claimableAt);
     const claimed = await keeper(cache);
     expect(calls(claimed.report)).toEqual(["vaultRaffle.claim:confirmed"]);
@@ -553,7 +408,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     await send("alice", d.ticketRaffle, "TicketRaffle", "buy", [2n, 5], parseEther("0.25"));
     await send("alice", d.games, "Games", "play", [nft, 5_000n], parseEther("0.01"));
     // the second vault raffle: the players' holding has served its 30-day lock, and anyone may send it on
-    const released = await keeper(only("VAULT"));
+    const released = await keeper(only("vault"));
     expect(calls(released.report)).toEqual(["vault.releaseToPlayers:confirmed"]);
     expect((await struct<{ status: number }>(d.vault, "Vault", "holdings", [5n])).status).toBe(4); // Released
     expect(await read<bigint>(d.vaultRaffle, "VaultRaffle", "raffleCount")).toBe(2n);
@@ -606,7 +461,9 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     await send("owner", d.buybackEngine, "BuybackEngine", "sell", [nft, 13n, 0n]);
     const id = await read<bigint>(d.vault, "Vault", "holdingCount");
     expect(await read<boolean>(d.vault, "Vault", "isPlayersHolding", [id])).toBe(false);
+    // governance is under the same weekly release cap as the draw: of so few holdings, one a week
     await send("owner", d.vault, "Vault", "governanceUnlock", [id]);
+    await expect(send("owner", d.vault, "Vault", "governanceUnlock", [2n])).rejects.toThrow(/ReleaseCapReached/);
     await warp(30 * DAY + 60);
 
     // past the governance window: reported, not acted on
@@ -614,7 +471,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(vaultCalls(off.report)).toEqual([]);
     expect(findings(off.report).some((f) => f.code === "governance_window_passed")).toBe(true);
 
-    // an auction needs a fresh floor: three sales at 1.3 ETH, which also leave bob and the owner with pending points
+    // three sales at 1.3 ETH leave bob and the owner with pending points
     for (const tokenId of [14n, 15n, 16n]) await trade("bob", tokenId, parseEther("1.3"));
 
     // two accounts do not fit 100,000 gas in one flushMany (with the 30% margin), one does: the batch is split
@@ -629,10 +486,17 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     const first = await struct<{ startTime: number; startPrice: bigint; endPrice: bigint }>(d.vault, "Vault", "auctions", [id]);
     expect(first.startPrice).toBe(first.endPrice * 16n);
 
-    // four days later the price has reached the reserve and nobody bought
-    await warp(4 * DAY + 60);
+    // It is announced for a day, at its opening price, before anyone can buy. Until its price has reached the
+    // reserve there is nothing to do, also not for a keeper that would restart it right away.
+    const noDwell = { ...vaultOnly, KEEPER_VAULT_RESTART_AUCTION: "true", KEEPER_VAULT_RESTART_DWELL_SECONDS: "0" };
+    expect(BigInt(first.startTime)).toBe((await local.now()) + BigInt(DAY));
+    expect(await read<bigint>(d.vault, "Vault", "auctionPrice", [id])).toBe(first.startPrice);
+    expect(calls((await keeper({ ...noDwell, KEEPER_VAULT_START_AUCTION: "true" })).report)).toEqual([]);
+
+    // Four days after the opening the price has reached the reserve and nobody bought. There has been no sale
+    // since, so the oracle has no fresh price: an auction does not need one.
+    await warp(5 * DAY + 60);
     expect(await read<bigint>(d.vault, "Vault", "auctionPrice", [id])).toBe(first.endPrice);
-    for (const tokenId of [17n, 18n, 19n]) await trade("bob", tokenId, parseEther("1.3"));
 
     const noRestart = await keeper({ ...vaultOnly, KEEPER_VAULT_START_AUCTION: "true" });
     expect(vaultCalls(noRestart.report)).toEqual([]);
@@ -643,21 +507,26 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     expect(vaultCalls(dwelling.report)).toEqual([]);
 
     // with no dwell of its own, the keeper still waits the day Vault.AUCTION_RESTART_DWELL requires
-    const noDwell = { ...vaultOnly, KEEPER_VAULT_RESTART_AUCTION: "true", KEEPER_VAULT_RESTART_DWELL_SECONDS: "0" };
     expect(vaultCalls((await keeper(noDwell)).report)).toEqual([]);
     await warp(DAY);
     const restarted = await keeper(noDwell);
     expect(vaultCalls(restarted.report)).toEqual(["vault.startAuction:confirmed"]);
     const second = await struct<{ startTime: number }>(d.vault, "Vault", "auctions", [id]);
     expect(second.startTime).toBeGreaterThan(first.startTime);
+
+    // the owner lets it go for a hundredth of an ETH instead: how far an exit auction falls is theirs to say
+    await send("owner", d.vault, "Vault", "cancelAuction", [id]);
+    await send("owner", d.vault, "Vault", "startExitAuction", [id, parseEther("0.01")]);
+    await warp(16 * DAY);
+    expect(await read<bigint>(d.vault, "Vault", "auctionPrice", [id])).toBe(parseEther("0.01"));
+    const exit = await keeper(noDwell);
+    expect(vaultCalls(exit.report)).toEqual([]);
+    expect(findings(exit.report).some((f) => f.code === "auction_at_reserve" && f.level === "info" && f.message.includes("owner-priced"))).toBe(true);
   }, 60_000);
 
   it("replaces a transaction that is not mined in time", async () => {
     await send("alice", d.games, "Games", "play", [nft, 5_000n], parseEther("0.01"));
     await warp(DAY + 60);
-    const gamesOnly = Object.fromEntries(
-      ["PREDICTION", "POINTS", "VAULT_RAFFLE", "LOTTERY", "TICKET_RAFFLE", "VAULT", "MONITOR"].map((t) => [`KEEPER_TASK_${t}`, "off"]),
-    );
     const pendingFromKeeper = async () => {
       const block = await test.getBlock({ blockTag: "pending", includeTransactions: true });
       return block.transactions.filter((tx) => tx.from.toLowerCase() === accounts.keeper.address.toLowerCase());
@@ -665,7 +534,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
 
     await test.setAutomine(false);
     try {
-      const run = keeper({ ...gamesOnly, KEEPER_TX_TIMEOUT_SECONDS: "1" });
+      const run = keeper({ ...only("games"), KEEPER_TX_TIMEOUT_SECONDS: "1" });
       // wait for the first transaction, then for the replacement that takes its place, then mine
       let original: Hex | null = null;
       for (let i = 0; i < 400; i++) {
@@ -694,12 +563,7 @@ describe.skipIf(!ready)("keeper against anvil", () => {
   }, 60_000);
 
   it("the command line prints JSON lines, a summary, and an exit code for cron", () => {
-    const run = (args: string[], env: Record<string, string>) =>
-      spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/index.ts", ...args], {
-        cwd: KEEPER_DIR,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", KEEPER_RPC_URL: RPC, KEEPER_CHAIN_ID: String(CHAIN_ID), KEEPER_DEPLOYMENT_FILE: join(dir, "deployment.json"), ...env },
-      });
+    const { run } = local;
 
     // no key: a dry run that says so, on both channels
     const dry = run(["once"], {});
@@ -725,34 +589,30 @@ describe.skipIf(!ready)("keeper against anvil", () => {
   }, 60_000);
 
   it("copes with the state script/SeedLocal.s.sol leaves behind", async () => {
-    // The repository's own seed script, run as the owner against this deployment. It reads and writes
-    // deployments/31337.json, so the file is swapped in for the run and put back afterwards.
-    const file = join(REPO_DIR, "deployments", "31337.json");
-    const before = existsSync(file) ? readFileSync(file, "utf8") : null;
-    let seeded: Address;
-    try {
-      writeFileSync(file, readFileSync(join(dir, "deployment.json"), "utf8"));
-      execFileSync("forge", ["script", "script/SeedLocal.s.sol", "--rpc-url", RPC, "--broadcast", "--private-key", KEYS.owner], { cwd: REPO_DIR, stdio: "pipe" });
-      seeded = getAddress((JSON.parse(readFileSync(file, "utf8")) as { demoCollection: string }).demoCollection);
-    } catch (error) {
-      console.warn(`script/SeedLocal.s.sol did not run; this check is skipped: ${String((error as { stderr?: Buffer }).stderr ?? error).slice(-300)}`);
-      return;
-    } finally {
-      if (before !== null) writeFileSync(file, before);
-      else if (existsSync(file)) unlinkSync(file);
-    }
+    const seeded = local.seed();
     const marketId = await read<bigint>(d.predictionMarket, "PredictionMarket", "marketCount");
     const raffleId = await read<bigint>(d.ticketRaffle, "TicketRaffle", "raffleCount");
     const roundId = await read<bigint>(d.lottery, "Lottery", "currentRoundOf", [seeded]);
+    const budget = () => read<bigint>(d.treasury, "Treasury", "budgetOf", [seeded]);
 
     const healthy = (report: RunReport) => {
       expect(report.tasks.map((t) => t.error).filter(Boolean)).toEqual([]);
       expect(results(report).filter((r) => ["failed", "reverted", "pending"].includes(r.status))).toEqual([]);
     };
-    healthy((await keeper()).report);
+    // the seeded pledge gives all it gets to the floor, and 0.2 ETH have come in: that and no more reaches it
+    const before = await budget();
+    const { report: atOnce } = await keeper();
+    healthy(atOnce);
+    expect(calls(atOnce)).toContain("floorPledge.flush:confirmed");
+    expect(await budget()).toBe(before + parseEther("0.2"));
+    // and there is nothing left to do
+    const { report: idle } = await keeper();
+    healthy(idle);
+    expect(calls(idle)).toEqual([]);
 
-    // eight days on: the seeded market has had no settlement price for three days, the seeded raffle
-    // sold two of five tickets, and the seeded lottery round has ended
+    // Eight days on, the seeded market has been waiting for a price for a week, longer than it has to before
+    // it is void, the seeded raffle has sold two tickets of the five it needs, and the seeded lottery round
+    // has ended.
     await warp(8 * DAY);
     const { report } = await keeper();
     healthy(report);
@@ -770,17 +630,15 @@ describe.skipIf(!ready)("keeper against anvil", () => {
     const targets = new Set(
       [d.predictionMarket, d.points, d.vaultRaffle, d.lottery, d.ticketRaffle, d.games, d.vault].map((a) => a.toLowerCase()),
     );
-    const head = await test.getBlockNumber();
-    let seen = 0;
-    for (let n = 0n; n <= head; n++) {
-      const block = await test.getBlock({ blockNumber: n, includeTransactions: true });
-      for (const tx of block.transactions) {
-        if (tx.from.toLowerCase() !== accounts.keeper.address.toLowerCase()) continue;
-        seen++;
-        expect(tx.value).toBe(0n);
-        expect(targets.has(tx.to!.toLowerCase())).toBe(true);
-      }
+    const selectors = new Set<string>(Object.values(ALLOWED_SELECTORS).flatMap((of) => Object.values(of)));
+    const sent = await local.sentByKeeper();
+    for (const tx of sent) {
+      expect(tx.value).toBe(0n);
+      expect(selectors.has(tx.input.slice(0, 10))).toBe(true);
+      // the only address that is not in the deployment file is that of the seeded pledge
+      const isPledge = await read<boolean>(d.floorPledgeFactory, "FloorPledgeFactory", "isPledge", [tx.to]);
+      expect(targets.has(tx.to!.toLowerCase()) || isPledge, `sent to ${tx.to}`).toBe(true);
     }
-    expect(seen).toBeGreaterThanOrEqual(25);
+    expect(sent.length).toBeGreaterThanOrEqual(25);
   });
 });

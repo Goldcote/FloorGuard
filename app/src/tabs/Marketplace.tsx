@@ -5,16 +5,15 @@ import { useState } from "react";
 import type { Address } from "viem";
 import { acceptOfferCall, approveCall, cancelOfferCall, makeCollectionOfferCall, makeOfferCall } from "../lib/calls";
 import { useChainTime, useProtocol, useRead } from "../hooks";
-import { bps, eth, relative } from "../lib/format";
+import { bps, count as counted, eth, relative } from "../lib/format";
 import { parseEth, parseTolerance, parseUint, TOLERANCE_HINT } from "../lib/parse";
-import { readExpectedProceeds, readFloorBid, readOpenOffers, readOverview, readTokenState, withSlippage, type Offer } from "../lib/reads";
+import { readExpectedProceeds, readFloorBid, readOpenOffers, readOverview, readOwnedTokens, readTokenState, withSlippage, type Offer } from "../lib/reads";
 import { href } from "../routes";
 import { ReviewAgain, useTx, single } from "../tx";
 import { ActionButton, Addr, Badge, Empty, Field, PageHead, Panel, QueryView } from "../ui";
 import { saleSplit, toEth } from "../viz/curves";
-import { ownedTokens } from "../viz/data";
 import { LiveDot, SplitBar, TokenTile, type SplitPart } from "../viz/parts";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 
 const DAY = 86_400;
 
@@ -29,10 +28,10 @@ function splitParts(price: bigint, feeBps: bigint, royalty: bigint, projectBps: 
 }
 
 export function Marketplace({ collection }: { collection: Address }) {
-  const { client, deployment: d, user, demo } = useProtocol();
+  const { client, deployment: d, user } = useProtocol();
   const now = useChainTime();
   const { run } = useTx();
-  const query = useRead(["offers", user], (c, dep) => readOpenOffers(c, dep, LOGS_FROM_BLOCK, user));
+  const query = useRead(["offers", user], (c, dep) => readOpenOffers(c, dep, firstBlock(dep), user));
   const overview = useRead(["overview", collection, user], (c, dep) => readOverview(c, dep, collection, user));
   const floorBid = useRead(["floorBid", collection], (c, dep) => readFloorBid(c, dep, collection));
 
@@ -49,10 +48,12 @@ export function Marketplace({ collection }: { collection: Address }) {
   const [otherCollectionOk, setOtherCollectionOk] = useState<string>();
   const feeBps = query.data?.feeBps ?? 0n;
   const projectBps = overview.data?.projectShare.bps ?? 0;
-  const owned = ownedTokens(demo);
 
   const offers = query.data?.offers ?? [];
   const selected = offers.find((o) => o.id.toString() === selectedId);
+  // the tokens that could go into the selected offer, which may be for another collection than the page's
+  const offerCollection = selected?.collection ?? collection;
+  const owned = useRead(["ownedTokens", offerCollection, user], (c) => readOwnedTokens(c, offerCollection, user!), !!user).data ?? [];
   const sameCollection = (o: Offer) => o.collection.toLowerCase() === collection.toLowerCase();
   const sellToken = selected ? (selected.collectionWide ? parseUint(acceptToken) : selected.tokenId) : undefined;
   // Fee and royalty for exactly this token and price, as the contract would compute them now.
@@ -130,7 +131,7 @@ export function Marketplace({ collection }: { collection: Address }) {
         single("Make offer", makeOfferCall(d, collection, tokenId, expiry, price)),
         [
           `${eth(price)} ETH moves from your wallet into escrow in the marketplace.`,
-          `The owner of token #${tokenId} can accept at any time in the next ${days} day(s); the token then comes to you.`,
+          `The owner of token #${tokenId} can accept at any time in the next ${counted(days, "day")}; the token then comes to you.`,
           "You can cancel and take the ETH back at any time before it is accepted.",
         ],
         preview,
@@ -143,7 +144,7 @@ export function Marketplace({ collection }: { collection: Address }) {
         single("Make collection offer", makeCollectionOfferCall(d, collection, q, expiry, price)),
         [
           `${eth(price * q)} ETH (${q} × ${eth(price)}) moves from your wallet into escrow in the marketplace.`,
-          `Any holder can sell you any token of the collection at ${eth(price)} ETH each for the next ${days} day(s).`,
+          `Any holder can sell you any token of the collection at ${eth(price)} ETH each for the next ${counted(days, "day")}.`,
           "You can cancel the unfilled part and take that ETH back at any time.",
         ],
         preview,
@@ -280,7 +281,7 @@ export function Marketplace({ collection }: { collection: Address }) {
                       {selected.collectionWide && (
                         <>
                           {owned.length > 0 && (
-                            <div className="token-picks" role="group" aria-label="Your tokens in the demo">
+                            <div className="token-picks" role="group" aria-label="Your tokens of this collection">
                               {owned.map((id) => (
                                 <button key={id.toString()} type="button" className={sellToken === id ? "token-pick on" : "token-pick"} aria-pressed={sellToken === id} onClick={() => setAcceptToken(id.toString())}>
                                   <TokenTile tokenId={id} size={48} />

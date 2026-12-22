@@ -209,6 +209,7 @@ contract Review7FixesTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), uint128(price), uint128(price), 0, 0, true);
         treasury.deposit{value: price}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         vaultId = engine.sell(address(nft), 1, 0);
@@ -242,7 +243,7 @@ contract Review7FixesTest is Base {
         (uint128 startPrice, uint128 endPrice,) = vault.auctions(vaultId);
         assertEq(endPrice, 13 ether);
         assertEq(startPrice, cap * 16);
-        skip(4 days);
+        skip(1 days + 4 days); // it opens a day after it is started
         assertEq(vault.auctionPrice(vaultId), cap, "after AUCTION_DURATION still 16x the cap");
         skip(4 days);
         assertEq(vault.auctionPrice(vaultId), 13 ether);

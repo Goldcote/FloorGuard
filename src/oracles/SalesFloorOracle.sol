@@ -12,6 +12,8 @@ import {IFloorOracle, ISaleRecorder} from "../interfaces/IFloorGuard.sol";
 /// @dev Manipulable when volume is thin: moving the median takes `WINDOW / 2 + 1` wash sales, each of
 ///      which only costs the marketplace fee. Do not let large sums settle on this oracle for a
 ///      collection without deep organic volume.
+///      Without a marketplace, as in a core deployment, the engine is the only reporter. Then nobody can
+///      push the price up, because nobody can raise the bid, and pushing it down costs a token each time.
 contract SalesFloorOracle is IFloorOracle, ISaleRecorder, Ownable2Step {
     struct Observation {
         uint128 price;
@@ -20,8 +22,9 @@ contract SalesFloorOracle is IFloorOracle, ISaleRecorder, Ownable2Step {
 
     uint256 public constant WINDOW = 7;
 
-    /// @notice Observations older than this are ignored.
-    uint256 public maxAge = 7 days;
+    /// @notice Observations older than this are ignored. Long enough for a collection whose only recorded
+    ///         sales are the few a month that its own bid buys.
+    uint256 public maxAge = 30 days;
     /// @notice Fewer usable observations than this and `floorPrice` reverts.
     uint256 public minObservations = 3;
 

@@ -18,6 +18,21 @@ export function gameExposure(wager: bigint, chanceBps: number, edgeBps: bigint):
   return payout - (wager - fee);
 }
 
+const USUAL_WAGER = 10n ** 16n; // 0.01 ETH
+/**
+ * The wager a stage starts with: 0.01 ETH, or where the house is too small for that, a round number (1, 2
+ * or 5 with zeros) that is at most half of what it takes.
+ */
+export function startingWager(min: bigint, max: bigint | undefined): bigint {
+  let wager = USUAL_WAGER;
+  if (max !== undefined && max < wager) {
+    const half = max / 2n;
+    const unit = 10n ** BigInt(half.toString().length - 1);
+    wager = half < 1n ? 0n : (half >= 5n * unit ? 5n : half >= 2n * unit ? 2n : 1n) * unit;
+  }
+  return wager < min ? min : wager;
+}
+
 /** `Games.SLOTS_MAX_MULTIPLIER`: the house reserves the top prize less the stake for every spin. */
 export const SLOTS_MAX_MULTIPLIER = 50n;
 

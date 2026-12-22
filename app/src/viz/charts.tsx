@@ -3,8 +3,8 @@
 // stay readable at any width); the moving point is re-rendered about ten times a second while the
 // chart is on screen, and once a second under reduced motion.
 import { useMemo, useRef, useState } from "react";
-import { duration } from "../lib/format";
-import { auctionEndsAt, auctionPriceAt, auctionSeries, bidAt, bidPolyline, bidReachesCapAt, bidSegments, DAY, pathOf, scale, ticks, toEth, type AuctionShape, type BidConfig, type BidEvent } from "./curves";
+import { duration, fixed } from "../lib/format";
+import { auctionEndsAt, auctionPriceAt, auctionSeries, bidAhead, bidAt, bidPolyline, bidReachesBaseAt, bidReachesCapAt, bidSegments, DAY, ENGINE, pathOf, scale, ticks, toEth, type AuctionShape, type BidConfig, type Climb } from "./curves";
 import { useFrame, useInView, useReducedMotion, useWidth } from "./motion";
 
 /** The clock's value, refreshed for drawing: ~10 Hz while visible, 1 Hz with reduced motion. */
@@ -21,47 +21,55 @@ export function useLiveNow(clock: () => number, active: boolean): number {
 }
 
 const fmt = (n: number, digits = 4) => n.toFixed(digits);
+/** Decimals that show a price of this size to about four figures: 1.250, 0.0009000. */
+const digitsFor = (size: number) => (size > 0 ? Math.min(8, Math.max(2, 3 - Math.floor(Math.log10(size)))) : 3);
+/** Decimals that tell neighbouring axis marks apart. */
+const tickDigits = (marks: readonly number[]) => (marks.length < 2 ? 2 : Math.min(8, Math.max(2, Math.ceil(-Math.log10(marks[1] - marks[0]) - 1e-9))));
+/** Steps of the time axis, in hours. */
+const TIME_STEPS = [6, 12, 24, 48, 72, 168, 336, 720, 2_160];
+const hoursText = (hours: number) => (hours === 0 ? "now" : `${hours > 0 ? "+" : "−"}${Math.abs(hours) % 24 === 0 ? `${Math.abs(hours) / 24}d` : `${Math.abs(hours)}h`}`);
+/** How many climbs that are over the chart still shows. */
+const PAST_SHOWN = 12;
+/** While the bid climbs to its base the chart looks this far ahead at most, so that the base is on it. */
+const LOOK_AHEAD = 4.5 * DAY;
 const ago = (seconds: number) => (seconds < 60 ? "just now" : `${duration(seconds)} ago`);
 
-export type BidState = "rising" | "capped" | "budget" | "empty" | "cooldown" | "inactive";
-type BidInput = BidConfig & { budget: bigint; active: boolean; fillCooldown: number; nextFillAt: number; minBid?: bigint };
+export type BidState = "climbing" | "rising" | "capped" | "budget" | "empty" | "hold" | "inactive";
+type BidInput = BidConfig & { budget: bigint; active: boolean; onHold?: boolean };
 
 /**
- * Which state the bid is in. The curve and the bid are two things: the curve rises by its rule, the
- * bid is what a seller is paid, and when the budget holds less than the curve asks, the budget is
- * the bid.
+ * Which state the bid is in. The climb and the bid are two things: the climb follows its rule, the bid
+ * is what a seller is paid, and when the budget holds less than the climb asks, the budget is the bid.
  */
-export function bidState(bid: Pick<BidInput, keyof BidConfig | "budget" | "active" | "nextFillAt" | "minBid">, now: number): BidState {
-  if (!bid.active) return "inactive";
-  // a bid below the collection's minimum is not a bid: nothing can be sold into it
-  if (bid.budget === 0n || (bid.minBid !== undefined && bid.budget < bid.minBid)) return "empty";
+export function bidState(bid: BidInput, now: number): BidState {
+  if (!bid.active) return bid.onHold ? "hold" : "inactive";
+  if (bid.budget < ENGINE.MIN_PRICE) return "empty";
   const curve = bidAt(bid, now);
   if (bid.budget < curve) return "budget";
-  if (now < bid.nextFillAt) return "cooldown";
+  if (now < bidReachesBaseAt(bid)) return "climbing";
   return curve >= bid.maxPrice ? "capped" : "rising";
 }
 
 export const BID_STATE_TEXT: Record<BidState, string> = {
+  climbing: "Climbing to its base",
   rising: "Rising",
   capped: "At its cap",
   budget: "Limited by the budget",
-  empty: "Below the minimum: no buyback",
-  cooldown: "Pausing between sales",
+  empty: "Out of money",
+  hold: "On hold",
   inactive: "No active bid",
 };
 
 export function BidChart({
   bid,
-  events,
-  first,
+  past,
   clock,
   floor,
   height = 330,
 }: {
   bid: BidInput;
-  /** Sales into the bid and curve restarts on record (the demo keeps them; a chain read does not). */
-  events: readonly BidEvent[];
-  first: { time: number; base: bigint } | undefined;
+  /** The climbs that are over (the demo keeps them; a chain read does not). */
+  past: readonly Climb[];
   clock: () => number;
   /** The sales-oracle floor, as a reference line. */
   floor?: bigint;
@@ -75,7 +83,7 @@ export function BidChart({
   const H = small ? Math.min(height, 270) : height;
   const m = { l: small ? 44 : 56, r: small ? 14 : 22, t: 26, b: 30 };
 
-  const segments = useMemo(() => bidSegments(bid, events, first, now), [bid, events, first, now]);
+  const segments = useMemo(() => bidSegments(bid, past.slice(-PAST_SHOWN), now), [bid, past, now]);
   const line = bidPolyline(segments);
   const cap = toEth(bid.maxPrice);
   const budget = toEth(bid.budget);
@@ -85,13 +93,17 @@ export function BidChart({
   // What a seller is actually paid: never more than the budget holds.
   const payable = Math.min(curveNow, budget);
 
-  const t0 = Math.min(segments[0].from, now - 2 * DAY);
-  const span = now - t0;
+  const digits = digitsFor(cap);
+  const baseAt = bidReachesBaseAt(bid);
   const capAt = bidReachesCapAt(bid);
-  const t1 = now + Math.max(span * 0.18, Math.min(span * 0.6, capAt && capAt > now ? (capAt - now) * 1.1 : 0));
-  const paid = segments.flatMap((s) => (s.fill ? [toEth(s.fill.price)] : []));
-  const minBid = bid.minBid !== undefined ? toEth(bid.minBid) : undefined;
-  const lo = Math.max(0, Math.min(...line.map((pt) => pt.p), ...paid, limited ? Math.min(budget, minBid ?? budget) : Infinity, floor !== undefined ? toEth(floor) : Infinity) * 0.95 - cap * 0.02);
+  // look ahead far enough to see the next corner: the base while it climbs fast, else the cap
+  const corner = now < baseAt ? baseAt : capAt;
+  const ahead = corner && corner > now ? (corner - now) * 1.1 : 0;
+  const span = Math.max(now - segments[0].from, DAY / 4, 2 * DAY - ahead);
+  const t0 = now - span;
+  const t1 = now + Math.max(span * 0.18, Math.min(ahead, now < baseAt ? LOOK_AHEAD : span * 0.6));
+  const paid = segments.flatMap((s) => (s.ended?.kind === "fill" ? [toEth(s.ended.price)] : []));
+  const lo = Math.max(0, Math.min(...line.map((pt) => pt.p), ...paid, limited ? budget : Infinity, floor !== undefined ? toEth(floor) : Infinity) * 0.95 - cap * 0.02);
   const hi = cap * 1.06;
   const x = scale(t0, t1, m.l, width - m.r);
   const y = scale(lo, hi, H - m.b, m.t);
@@ -100,22 +112,18 @@ export function BidChart({
 
   const d = pathOf(line, x, y);
   const last = segments[segments.length - 1];
-  // Where the rule takes the curve next. While the budget cannot cover it the rise does not count:
-  // the next money in restarts it from its base, so no projection is drawn.
-  const projection = limited
-    ? undefined
-    : capAt !== undefined && capAt > now
-      ? `M${x(now)},${y(curveNow)} L${x(Math.min(capAt, t1))},${y(toEth(bidAt(bid, Math.min(capAt, t1))))} L${x(t1)},${y(toEth(bidAt(bid, t1)))}`
-      : `M${x(now)},${y(curveNow)} L${x(t1)},${y(curveNow)}`;
-  const cooling = now < bid.nextFillAt && bid.fillCooldown > 0;
-  const dayTicks: number[] = [];
-  const dayStep = Math.max(1, Math.ceil((t1 - t0) / DAY / (small ? 4 : 8)));
-  for (let k = -Math.floor(span / DAY / dayStep) * dayStep; now + k * DAY <= t1; k += dayStep) dayTicks.push(k);
+  // Where the rule takes the climb next. While the budget cannot cover it the climb does not count: the
+  // next money in sends it on from what the budget held, so nothing is drawn ahead.
+  const projection = limited ? undefined : pathOf(bidAhead(bid, now, t1), x, y);
+  // time marks, in hours from now
+  const step = TIME_STEPS.find((h) => (t1 - t0) / 3_600 / h <= (small ? 4 : 8)) ?? TIME_STEPS[TIME_STEPS.length - 1];
+  const timeTicks: number[] = [];
+  for (let k = -Math.floor(span / 3_600 / step) * step; now + k * 3_600 <= t1; k += step) timeTicks.push(k);
   const px = x(now);
   const py = y(payable);
   const labelLeft = px > width - 170;
-  const fills = segments.filter((s) => s.fill).length;
-  const restarts = segments.filter((s) => s.restarted).length;
+  const priceTicks = ticks(lo, hi, small ? 3 : 5);
+  const fills = segments.filter((s) => s.ended?.kind === "fill").length;
 
   return (
     <div className={`chart bid-chart state-${state}`} ref={box}>
@@ -123,7 +131,7 @@ export function BidChart({
         width={width}
         height={H}
         role="img"
-        aria-label={`The floor bid over time. The curve is at ${fmt(curveNow)} ETH${limited ? `, but the budget can pay ${fmt(budget)} ETH, so the bid is ${fmt(payable)} ETH` : `, and the budget covers it, so the bid is ${fmt(payable)} ETH`}. The cap is ${fmt(cap, 3)} ETH. ${fills} sale${fills === 1 ? "" : "s"} and ${restarts} restart${restarts === 1 ? "" : "s"} of the curve on this chart.`}
+        aria-label={`The floor bid over time. The climb is at ${fmt(curveNow, digits)} ETH${limited ? `, but the budget holds ${fmt(budget, digits)} ETH, so the bid is ${fmt(payable, digits)} ETH` : `, and the budget covers it, so the bid is ${fmt(payable, digits)} ETH`}. The cap is ${fmt(cap, digits)} ETH. ${fills} sale${fills === 1 ? "" : "s"} on this chart.`}
       >
         <defs>
           <linearGradient id="bid-area" x1="0" y1="0" x2="0" y2="1">
@@ -137,43 +145,35 @@ export function BidChart({
             <line x1="0" y1="0" x2="0" y2="8" className="hatch" />
           </pattern>
         </defs>
-        {ticks(lo, hi, small ? 3 : 5).map((v) => (
+        {priceTicks.map((v) => (
           <g key={v} className="axis">
             <line x1={m.l} x2={width - m.r} y1={y(v)} y2={y(v)} />
             <text x={m.l - 8} y={y(v) + 4} textAnchor="end">
-              {v.toFixed(2)}
+              {v.toFixed(tickDigits(priceTicks))}
             </text>
           </g>
         ))}
-        {dayTicks.map((k) => (
-          <text key={k} className="axis-x" x={x(now + k * DAY)} y={H - 9} textAnchor="middle">
-            {k === 0 ? "now" : `${k > 0 ? "+" : "−"}${Math.abs(k)}d`}
+        {timeTicks.map((k) => (
+          <text key={k} className="axis-x" x={x(now + k * 3_600)} y={H - 9} textAnchor="middle">
+            {hoursText(k)}
           </text>
         ))}
         <g clipPath="url(#bid-clip)">
-          {cooling && <rect className="cool-band" x={x(bid.nextFillAt - bid.fillCooldown)} width={Math.max(0, x(bid.nextFillAt) - x(bid.nextFillAt - bid.fillCooldown))} y={m.t} height={baseY - m.t} />}
           {floor !== undefined && (
             <g className="ref-floor">
               <line x1={m.l} x2={width - m.r} y1={y(toEth(floor))} y2={y(toEth(floor))} />
-              <text x={m.l + 6} y={y(toEth(floor)) - 5}>
-                last sales floor {fmt(toEth(floor), 3)}
+              {/* on a phone the live price sits where this label would start */}
+              <text x={small ? width - m.r - 6 : m.l + 6} y={y(toEth(floor)) + (small ? 14 : -5)} textAnchor={small ? "end" : "start"}>
+                last sales floor {fmt(toEth(floor), digits)}
               </text>
             </g>
           )}
           <g className="ref-cap">
             <line x1={m.l} x2={width - m.r} y1={y(cap)} y2={y(cap)} />
             <text x={width - m.r - 6} y={y(cap) - 6} textAnchor="end">
-              cap {fmt(cap, 3)} ETH
+              cap {fmt(cap, digits)} ETH
             </text>
           </g>
-          {minBid !== undefined && minBid > lo && (
-            <g className="ref-min">
-              <line x1={m.l} x2={width - m.r} y1={y(minBid)} y2={y(minBid)} />
-              <text x={m.l + 6} y={y(minBid) - 5}>
-                minimum bid {fmt(minBid, 3)} ETH: no buyback below this
-              </text>
-            </g>
-          )}
           <path className="bid-fill" d={`${d} L${x(last.to)},${baseY} L${x(segments[0].from)},${baseY} Z`} fill="url(#bid-area)" />
           {/* The budget as a ceiling: everything above it is price the protocol cannot pay. */}
           {budget < hi && (
@@ -181,31 +181,36 @@ export function BidChart({
               <rect x={m.l} width={Math.max(0, width - m.l - m.r)} y={m.t} height={Math.max(0, budgetY - m.t)} fill="url(#bid-hatch)" />
               <line x1={m.l} x2={width - m.r} y1={budgetY} y2={budgetY} />
               <text x={small ? m.l + 6 : width - m.r - 6} y={budgetY + 15} textAnchor={small ? "start" : "end"}>
-                budget {fmt(budget, 3)} ETH{small ? "" : ": the most the bid can pay"}
+                budget {fmt(budget, digits)} ETH{small ? "" : ": the most the bid can pay"}
               </text>
             </g>
           )}
           {projection && <path className="proj" d={projection} />}
           <path className={limited ? "curve unpaid" : "curve"} d={d} />
-          {segments.map((s) =>
-            s.fill ? (
-              <g key={`f${s.to}`} className="fill-mark">
-                <line x1={x(s.to)} x2={x(s.to)} y1={y(toEth(s.fill.price))} y2={baseY} />
-                <circle cx={x(s.to)} cy={y(toEth(s.fill.price))} r="5" />
-                <text x={x(s.to)} y={y(Math.max(s.end, toEth(s.fill.price))) - 10} textAnchor="middle">
-                  sold at {fmt(toEth(s.fill.price), 3)}
-                </text>
-              </g>
-            ) : s.restarted ? (
+          {segments.map((s) => {
+            if (!s.ended) return null;
+            const end = s.points[s.points.length - 1].p;
+            if (s.ended.kind === "fill") {
+              const at = toEth(s.ended.price);
+              return (
+                <g key={`f${s.to}`} className="fill-mark">
+                  <line x1={x(s.to)} x2={x(s.to)} y1={y(at)} y2={baseY} />
+                  <circle cx={x(s.to)} cy={y(at)} r="5" />
+                  <text x={x(s.to)} y={y(Math.max(end, at)) - 10} textAnchor="middle">
+                    sold at {fmt(at, digits)}
+                  </text>
+                </g>
+              );
+            }
+            return (
               <g key={`r${s.to}`} className="restart-mark">
-                <line x1={x(s.to)} x2={x(s.to)} y1={y(s.end)} y2={y(s.base)} />
-                <path d={`M${x(s.to) - 5},${y(s.end) - 5} l10,10 m0,-10 l-10,10`} />
-                <text x={x(s.to)} y={y(s.end) - 12} textAnchor="middle">
-                  restarted
+                <path d={`M${x(s.to) - 5},${y(end) - 5} l10,10 m0,-10 l-10,10`} />
+                <text x={x(s.to)} y={y(end) - 12} textAnchor="middle">
+                  {s.ended.kind === "money" ? "new money" : "new terms"}
                 </text>
               </g>
-            ) : null,
-          )}
+            );
+          })}
           {limited && <line className="held" x1={px} x2={px} y1={y(curveNow)} y2={py} />}
         </g>
         <line className="now-line" x1={px} x2={px} y1={m.t} y2={baseY} />
@@ -214,7 +219,7 @@ export function BidChart({
           <g className="ghost-point">
             <circle cx={px} cy={y(curveNow)} r="5" />
             <text x={labelLeft ? px - 12 : px + 12} y={y(curveNow) - 8} textAnchor={labelLeft ? "end" : "start"}>
-              curve {fmt(curveNow)}
+              climb {fmt(curveNow, digits)}
             </text>
           </g>
         )}
@@ -223,15 +228,15 @@ export function BidChart({
         <g transform={`translate(${labelLeft ? px - 12 : px + 12},${limited ? Math.min(baseY - 6, py + 22) : Math.max(m.t + 14, py - 12)})`} className="live-label">
           <text textAnchor={labelLeft ? "end" : "start"}>
             {limited ? "bid " : ""}
-            {fmt(payable)} ETH
+            {fmt(payable, Math.min(8, digits + 1))} ETH
           </text>
         </g>
       </svg>
       <p className="chart-foot">
-        {first
-          ? `${fills === 0 ? "Nobody has sold into the bid on this chart" : `${fills} sale${fills === 1 ? "" : "s"} into the bid`}${restarts > 0 ? `, ${restarts} restart${restarts === 1 ? "" : "s"} of the curve` : ""}. This climb began ${ago(now - last.from)}.`
-          : `The climb that is running now, which began ${ago(now - last.from)}. Earlier sales are not drawn.`}{" "}
-        After a sale the curve restarts {bid.stepDownBps / 100}% lower.
+        {segments.length > 1 && `${fills === 0 ? "Nobody has sold into the bid on this chart" : `${fills} sale${fills === 1 ? "" : "s"} into the bid`}. `}
+        This climb began {ago(now - last.from)}
+        {now < baseAt ? ` and reaches its base of ${fmt(toEth(bid.basePrice), digits)} ETH in ${duration(baseAt - now)}, if nobody sells before` : ""}. After a sale the next one starts{" "}
+        {bid.stepDownBps / 100}% lower.
       </p>
     </div>
   );
@@ -256,6 +261,7 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
   const reserve = toEth(auction.endPrice);
   const price = toEth(auctionPriceAt(auction, now, halfLife));
   const atReserve = now >= end;
+  const waiting = now < auction.startTime;
   const t1 = end + (end - auction.startTime) * 0.12;
   const x = scale(auction.startTime, t1, m.l, width - m.r, true);
   const log = scale(Math.log2(reserve), Math.log2(Math.max(start, reserve * 1.01)), H - m.b, m.t);
@@ -270,7 +276,7 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
 
   return (
     <div className={atReserve ? "chart auction-chart at-reserve" : "chart auction-chart"} ref={box}>
-      <svg width={width} height={H} role="img" aria-label={`Auction price: it opened at ${fmt(start, 3)} ETH, halves every ${duration(halfLife)} and is ${fmt(price)} ETH now. The reserve is ${fmt(reserve, 3)} ETH${atReserve ? ", which it has reached" : `, reached in ${duration(end - now)}`}.`}>
+      <svg width={width} height={H} role="img" aria-label={`Auction price: it ${waiting ? `opens in ${duration(auction.startTime - now)}` : "opened"} at ${fmt(start, 3)} ETH and halves every ${duration(halfLife)}${waiting ? "" : `. It is ${fmt(price)} ETH now`}. The reserve is ${fmt(reserve, 3)} ETH${atReserve ? ", which it has reached" : `, reached in ${duration(end - now)}`}.`}>
         <defs>
           <linearGradient id="auction-area" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="var(--text)" stopOpacity="0.14" />
@@ -281,11 +287,11 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
           <g key={k} className="axis">
             <line x1={m.l} x2={width - m.r} y1={y(h.p)} y2={y(h.p)} />
             <text x={m.l - 8} y={y(h.p) + 4} textAnchor="end">
-              {h.p >= 10 ? h.p.toFixed(1) : h.p.toFixed(2)}
+              {fixed(h.p, h.p >= 10 ? 1 : 2)}
             </text>
             {(!small || k % 2 === 0) && (
               <text className="axis-x" x={x(h.t)} y={H - 10} textAnchor={k === 0 ? "start" : "middle"}>
-                {k === 0 ? "opened" : `${duration(k * halfLife)}`}
+                {k === 0 ? (waiting ? "opens" : "opened") : `${duration(k * halfLife)}`}
               </text>
             )}
           </g>
@@ -299,7 +305,7 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
             reserve {fmt(reserve, 3)} ETH
           </text>
           <text className="axis-label" x={m.l - 8} y={H - m.b + 4} textAnchor="end">
-            {reserve.toFixed(2)}
+            {fixed(reserve)}
           </text>
         </g>
         <line className="drop-line" x1={px} x2={px} y1={py} y2={H - m.b} />

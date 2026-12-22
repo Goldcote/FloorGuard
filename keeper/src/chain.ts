@@ -14,8 +14,9 @@ import {
   isAddress,
   zeroAddress,
 } from "viem";
+import type { TargetAddresses } from "./allowlist.ts";
 import { ConfigError, type Config } from "./config.ts";
-import { TARGET_CONTRACTS, type TargetContract } from "./types.ts";
+import { TARGET_CONTRACTS } from "./types.ts";
 
 /** ABI key -> Foundry artifact name. */
 export const ARTIFACTS = {
@@ -29,6 +30,9 @@ export const ARTIFACTS = {
   buybackEngine: "BuybackEngine",
   treasury: "Treasury",
   marketplace: "Marketplace",
+  floorPledgeFactory: "FloorPledgeFactory",
+  floorPledge: "FloorPledge",
+  floorSweeper: "FloorSweeper",
   floorOracle: "IFloorGuard.sol/IFloorOracle",
   ownable: "Ownable2Step",
   vrfAdapter: "ChainlinkVRFRandomness",
@@ -61,11 +65,16 @@ export function collectErrors(abis: Abis): Abi {
   return [...seen.values()];
 }
 
-const REQUIRED_KEYS = [
-  "treasury",
+/** What every deployment has. */
+const REQUIRED_KEYS = ["treasury", "buybackEngine", "vault", "salesFloorOracle", "owner"] as const;
+type RequiredKey = (typeof REQUIRED_KEYS)[number];
+
+/**
+ * What a deployment may lack: the modules PROFILE=core leaves out, and the two contracts that older
+ * files do not mention. The zero address stands for one that is not there; `isPresent` tells.
+ */
+export const OPTIONAL_MODULES = [
   "marketplace",
-  "buybackEngine",
-  "vault",
   "predictionMarket",
   "points",
   "vaultRaffle",
@@ -73,17 +82,23 @@ const REQUIRED_KEYS = [
   "ticketRaffle",
   "lottery",
   "ipLicenseManager",
-  "salesFloorOracle",
   "pushFloorOracle",
-  "randomness",
-  "gamesRandomness",
-  "ticketRaffleRandomness",
-  "lotteryRandomness",
-  "owner",
+  "floorPledgeFactory",
+  "floorSweeper",
 ] as const;
-type RequiredKey = (typeof REQUIRED_KEYS)[number];
+export type OptionalModule = (typeof OPTIONAL_MODULES)[number];
 
-export type Deployment = Record<RequiredKey, Address> & {
+/** Randomness providers that serve one optional module, and are there when it is. */
+const PROVIDER_OF = {
+  randomness: "vaultRaffle",
+  gamesRandomness: "games",
+  ticketRaffleRandomness: "ticketRaffle",
+  lotteryRandomness: "lottery",
+} as const satisfies Record<string, OptionalModule>;
+
+export type Deployment = Record<RequiredKey | OptionalModule, Address> & Record<keyof typeof PROVIDER_OF, Address | null> & {
+  /** The block to start reading events from. Older files do not have it. */
+  deployBlock: number | null;
   timelock: Address | null;
   demoCollection: Address | null;
 };
@@ -93,7 +108,7 @@ export function parseDeployment(json: unknown, label = "deployment"): Deployment
   const out = {} as Record<string, Address | null>;
   for (const key of REQUIRED_KEYS) {
     const value = raw?.[key];
-    if (typeof value !== "string" || !isAddress(value, { strict: false })) {
+    if (typeof value !== "string" || !isAddress(value, { strict: false }) || value === zeroAddress) {
       throw new ConfigError(`${label}: missing or invalid address for "${key}"`);
     }
     out[key] = getAddress(value);
@@ -108,12 +123,29 @@ export function parseDeployment(json: unknown, label = "deployment"): Deployment
       out[key] = getAddress(value);
     }
   }
-  const deployment = out as Deployment;
-  const targets = TARGET_CONTRACTS.map((c) => deployment[c].toLowerCase());
+  const address = (key: string): Address => {
+    const value = raw[key];
+    if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new ConfigError(`${label}: missing or invalid address for "${key}"`);
+    return getAddress(value);
+  };
+  for (const key of OPTIONAL_MODULES) out[key] = raw[key] === undefined ? zeroAddress : address(key);
+  for (const [key, module] of Object.entries(PROVIDER_OF)) out[key] = out[module] === zeroAddress ? null : address(key);
+
+  const block = raw.deployBlock;
+  if (block !== undefined && !(typeof block === "number" && Number.isSafeInteger(block) && block >= 0)) {
+    throw new ConfigError(`${label}: invalid "deployBlock"`);
+  }
+  const deployment = { ...out, deployBlock: block ?? null } as Deployment;
+  const targets = Object.values(targetAddresses(deployment)).map((a) => a.toLowerCase());
   if (new Set(targets).size !== targets.length) {
     throw new ConfigError(`${label}: two keeper targets share an address`);
   }
   return deployment;
+}
+
+/** Whether the deployment has a contract. An optional module that was not deployed is at the zero address. */
+export function isPresent(deployment: Deployment, key: RequiredKey | OptionalModule): boolean {
+  return deployment[key] !== zeroAddress;
 }
 
 export function loadDeployment(file: string): Deployment {
@@ -121,8 +153,9 @@ export function loadDeployment(file: string): Deployment {
   return parseDeployment(JSON.parse(readFileSync(file, "utf8")), file);
 }
 
-export function targetAddresses(deployment: Deployment): Record<TargetContract, Address> {
-  return Object.fromEntries(TARGET_CONTRACTS.map((c) => [c, deployment[c]])) as Record<TargetContract, Address>;
+/** The contracts the keeper may call, less those this deployment does not have. */
+export function targetAddresses(deployment: Deployment): TargetAddresses {
+  return Object.fromEntries(TARGET_CONTRACTS.filter((c) => isPresent(deployment, c)).map((c) => [c, deployment[c]]));
 }
 
 export function makeChain(config: Pick<Config, "chainId" | "rpcUrl">) {
@@ -158,10 +191,15 @@ export class Reader {
     this.concurrency = concurrency;
   }
 
+  /** Whether this deployment has a contract. */
+  has(key: Parameters<typeof isPresent>[1]): boolean {
+    return isPresent(this.deployment, key);
+  }
+
   /** `at` overrides the address, for contracts that are not in the deployment file under `abi`. */
   read<T>(abi: AbiKey, functionName: string, args: readonly unknown[] = [], at?: Address): Promise<T> {
     const address = at ?? (this.deployment as unknown as Record<string, Address>)[abi];
-    if (!address) throw new Error(`no address for ${abi}`);
+    if (!address || (at === undefined && address === zeroAddress)) throw new Error(`this deployment has no ${abi}`);
     return this.client.readContract({
       address,
       abi: this.abis[abi],

@@ -1,11 +1,14 @@
 // Every on-chain read the UI makes, as plain async functions over a viem client. The React hooks in
 // hooks.ts are thin react-query wrappers around these, and test/reads.anvil.test.ts calls the same
 // functions against a local anvil chain.
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, formatEther, parseAbi, type Address, type Client, type Hash } from "viem";
-import { getBlock, getCode, readContract } from "viem/actions";
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeAbiParameters, formatEther, getAddress, parseAbi, zeroAddress, type Address, type Client, type Hash } from "viem";
+import { getBlock, getCode, readContract, simulateContract } from "viem/actions";
 import {
   buybackEngineAbi,
   erc721Abi,
+  errorsAbi,
+  floorPledgeAbi,
+  floorPledgeFactoryAbi,
   gamesAbi,
   ipLicenseManagerAbi,
   lotteryAbi,
@@ -15,16 +18,19 @@ import {
   pushFloorOracleAbi,
   mockRandomnessAbi,
   salesFloorOracleAbi,
+  testCollectionAbi,
   ticketRaffleAbi,
   treasuryAbi,
   vaultAbi,
   vaultRaffleAbi,
 } from "../generated/abis";
 import type { Deployment } from "../generated/addresses";
+import { chainlinkAdapterCode, timelockCode } from "../generated/codes";
 import { demoReads, isDemo } from "../demo/sim";
 import { decodeError } from "./errors";
 import { gameExposure, slotsExposure, SLOTS_MAX_MULTIPLIER } from "./gameMath";
 import { feesSentToTreasury } from "./house";
+import { isDelegatedKey, isKnownCode } from "./knownCode";
 import { getEvents } from "./logs";
 
 export * from "./gameMath";
@@ -53,11 +59,17 @@ export async function readChainTime(client: Client): Promise<number> {
   return Number(block.timestamp);
 }
 
+/**
+ * Whether a part of the protocol exists in this deployment. A core deployment has floor bids, pledges
+ * and the vault only; the parts it leaves out are recorded as the zero address (script/Deploy.s.sol).
+ */
+export const isPresent = (address: Address): boolean => address !== zeroAddress;
+
 /** Whether the deployment's addresses actually hold contracts on the connected chain. */
 export async function readIsDeployed(client: Client, d: Deployment): Promise<boolean> {
   if (isDemo(client)) return true;
   const codes = await Promise.all(
-    [d.marketplace, d.treasury, d.buybackEngine, d.vault].map((address) => getCode(client, { address })),
+    [d.treasury, d.buybackEngine, d.vault, d.marketplace].filter(isPresent).map((address) => getCode(client, { address })),
   );
   return codes.every((code) => code !== undefined && code !== "0x");
 }
@@ -92,41 +104,260 @@ export async function readFloor(client: Client, oracle: Address, collection: Add
 
 export type FloorBid = {
   budget: bigint;
-  /** What a seller is paid right now: the curve, limited by the budget (0 when inactive). */
+  /** What a seller is paid right now: the climb, limited by the budget (0 when inactive). */
   currentBid: bigint;
-  /** Where the bid curve stands, whatever the budget can pay. */
+  /** Where the climb stands, whatever the budget can pay. */
   curvePrice: bigint;
-  /** No buyback below this: a bid under it cannot be sold into (`BuybackEngine.minBidOf`, a share of the base, a tenth by default). */
-  minBid: bigint;
   isFillable: boolean;
   active: boolean;
+  /** Paused by the guardian: only the protocol's owner can let it run again. */
+  onHold: boolean;
+  /** The bid doubles every six hours up to here, and climbs slowly from here. */
   basePrice: bigint;
   maxPrice: bigint;
+  /** What it paid when this climb began. */
+  fromPrice: bigint;
   lastReset: number;
   growthBpsPerDay: number;
   stepDownBps: number;
-  /** Seconds the engine pauses between fills for this collection (0: no pause). */
-  fillCooldown: number;
-  /** Earliest time of the next fill given that pause (0 before the first fill). */
-  nextFillAt: number;
+  /** The lowest price the vault may auction one of the collection's tokens for, set by its steward. 0: none. */
+  minReserve: bigint;
 };
 
 export async function readFloorBid(client: Client, d: Deployment, collection: Address): Promise<FloorBid> {
   if (isDemo(client)) return demoReads.floorBid();
   const engine = { address: d.buybackEngine, abi: buybackEngineAbi } as const;
-  const [budget, currentBid, curvePrice, minBid, isFillable, bid, cooldown, lastFillAt] = await Promise.all([
+  const [budget, currentBid, curvePrice, isFillable, bid, onHold, minReserve] = await Promise.all([
     readContract(client, { address: d.treasury, abi: treasuryAbi, functionName: "budgetOf", args: [collection] }),
     readContract(client, { ...engine, functionName: "currentBid", args: [collection] }),
     readContract(client, { ...engine, functionName: "curvePrice", args: [collection] }),
-    readContract(client, { ...engine, functionName: "minBidOf", args: [collection] }),
     readContract(client, { ...engine, functionName: "isFillable", args: [collection] }),
     readContract(client, { ...engine, functionName: "bids", args: [collection] }),
-    readContract(client, { ...engine, functionName: "fillCooldownOf", args: [collection] }),
-    readContract(client, { ...engine, functionName: "lastFillAt", args: [collection] }),
+    readContract(client, { ...engine, functionName: "onHold", args: [collection] }),
+    readContract(client, { address: d.vault, abi: vaultAbi, functionName: "minReserveOf", args: [collection] }),
   ]);
-  const nextFillAt = lastFillAt === 0n ? 0 : Number(lastFillAt + cooldown);
-  const [basePrice, maxPrice, lastReset, growthBpsPerDay, stepDownBps, active] = bid;
-  return { budget, currentBid, curvePrice, minBid, isFillable, active, basePrice, maxPrice, lastReset, growthBpsPerDay, stepDownBps, fillCooldown: Number(cooldown), nextFillAt };
+  const [basePrice, maxPrice, fromPrice, lastReset, growthBpsPerDay, stepDownBps, active] = bid;
+  return { budget, currentBid, curvePrice, isFillable, active, onHold, basePrice, maxPrice, fromPrice, lastReset, growthBpsPerDay, stepDownBps, minReserve };
+}
+
+/**
+ * How a token can be sold into the bid.
+ * "send": the owner sends it to the engine with their lowest price attached. One transaction, no approval.
+ * "approve": the older way, for a collection that will not let its tokens be sent there.
+ * "closed": neither. The collection only lets listed contracts move its tokens, and the engine is not listed.
+ */
+export type SellRoute = "send" | "approve" | "closed";
+
+/** Errors of the engine and the vault: the token itself could be sent, only the bid would not buy it at this moment. */
+const BID_ERRORS = new Set(["InactiveCollection", "NothingToBid", "BidBelowMinimum"]);
+
+/** Tries the one-transaction sale without sending it. Collections that enforce royalties differ in what they allow. */
+export async function readSellRoute(client: Client, d: Deployment, collection: Address, user: Address, tokenId: bigint): Promise<SellRoute> {
+  if (isDemo(client)) return "send";
+  try {
+    await simulateContract(client, {
+      address: collection,
+      abi: [...erc721Abi, ...errorsAbi],
+      functionName: "safeTransferFrom",
+      args: [user, d.buybackEngine, tokenId, encodeAbiParameters([{ type: "uint256" }], [0n])],
+      account: user,
+    });
+    return "send";
+  } catch (error) {
+    const { name } = decodeError(error);
+    if (name && BID_ERRORS.has(name)) return "send";
+    if (!isRefusal(error)) throw error;
+    return (await engineMayMove(client, d, collection, user)) ? "approve" : "closed";
+  }
+}
+
+/** Whether the contract itself said no (a revert, or no such function). A node that does not answer is not a contract that refuses. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof BaseError && !!error.walk((e) => e instanceof ContractFunctionRevertedError || e instanceof ContractFunctionZeroDataError);
+
+/** The two calls of the ERC-721C royalty standard that say whether a contract may move a collection's tokens. */
+const transferValidatorAbi = parseAbi(["function getTransferValidator() view returns (address)", "function validateTransfer(address caller, address from, address to) view"]);
+
+/** Asks the collection's transfer validator, if it has one, so that nobody pays for an approval that cannot work. */
+async function engineMayMove(client: Client, d: Deployment, collection: Address, user: Address): Promise<boolean> {
+  const asked = { abi: transferValidatorAbi } as const;
+  const validator = await readContract(client, { ...asked, address: collection, functionName: "getTransferValidator" }).catch((error) => {
+    if (!isRefusal(error)) throw error;
+    return zeroAddress; // it has none
+  });
+  if (validator === zeroAddress) return true;
+  try {
+    // the validator answers for whoever asks, so the question is put in the collection's name
+    await readContract(client, { ...asked, address: validator, functionName: "validateTransfer", args: [d.buybackEngine, user, d.vault], account: collection });
+    return true;
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    return false;
+  }
+}
+
+/** What has to be known before a sale of this token is offered: whose it is, and the way it can be sold. */
+export type Sale = { owned: boolean; approved: boolean; route: SellRoute };
+
+export async function readSale(client: Client, d: Deployment, collection: Address, user: Address, tokenId: bigint): Promise<Sale> {
+  const token = await readTokenState(client, collection, tokenId, d.buybackEngine);
+  const owned = token.owner.toLowerCase() === user.toLowerCase();
+  return { owned, approved: token.approved, route: owned ? await readSellRoute(client, d, collection, user, tokenId) : "send" };
+}
+
+/** Most tokens of the visitor's shown to pick from. */
+const OWNED_LIMIT = 12;
+/** The visitor's tokens, for collections that can list them (ERC721Enumerable). Undefined for the many that cannot. */
+export async function readOwnedTokens(client: Client, collection: Address, user: Address): Promise<bigint[] | undefined> {
+  if (isDemo(client)) return demoReads.ownedTokens();
+  const nft = { address: collection, abi: testCollectionAbi } as const;
+  try {
+    const count = Number(await readContract(client, { ...nft, functionName: "balanceOf", args: [user] }));
+    return await Promise.all(Array.from({ length: Math.min(count, OWNED_LIMIT) }, (_, i) => readContract(client, { ...nft, functionName: "tokenOfOwnerByIndex", args: [user, BigInt(i)] })));
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------- pledges
+
+/** A pledge: an address whose income is split between its collection's buyback budget and the project. */
+export type Pledge = {
+  address: Address;
+  collection: Address;
+  /** Receives the rest and controls the pledge. */
+  project: Address;
+  pendingProject?: Address;
+  /** The share of income that goes to the floor right now, in basis points. */
+  bps: number;
+  /** An announced lower share. It takes effect with the first split after this time, for what arrives from then on. */
+  next?: { bps: number; at: number };
+  /** The share cannot be lowered before this time (0: no lock). */
+  lockedUntil: number;
+  /** What arrived and has not been split yet. */
+  waiting: { toFloor: bigint; toProject: bigint };
+  /** The project's part that could not be delivered; it can collect it at another address. */
+  owedToProject: bigint;
+  totalToFloor: bigint;
+  totalToProject: bigint;
+  /** `project` is the account that owns the NFT contract. */
+  byOwner: boolean;
+  /** The collection's on-chain royalties (ERC-2981) are paid to this address. */
+  receivesRoyalty: boolean;
+};
+
+export type Pledges = {
+  /** Those of the collection's owner first, then those that receive its royalties, then by what they gave the floor. */
+  pledges: Pledge[];
+  /** How many exist; more than are listed when `pledges` is shorter. */
+  count: number;
+  /** Who owns the NFT contract, if it says. */
+  collectionOwner?: Address;
+  /** The on-chain royalty (ERC-2981), in basis points of the price, if the contract has one. */
+  royalty?: { receiver: Address; bps: number };
+  /** Whether the connected account may open and change the collection's bid. */
+  userIsSteward: boolean;
+};
+
+/** Anyone can pledge to any collection, so the list is read in part. */
+const MAX_PLEDGES = 60;
+
+/** The collection's ERC-2981 royalty. Undefined when the contract has none (or no such function). */
+export async function readRoyalty(client: Client, collection: Address): Promise<{ receiver: Address; bps: number } | undefined> {
+  try {
+    const [receiver, amount] = await readContract(client, { address: collection, abi: erc2981Abi, functionName: "royaltyInfo", args: [1n, BPS] });
+    return amount === 0n || receiver === zeroAddress ? undefined : { receiver, bps: Number(amount) };
+  } catch (error) {
+    if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError || e instanceof ContractFunctionZeroDataError)) return undefined;
+    throw error;
+  }
+}
+
+export async function readPledges(client: Client, d: Deployment, collection: Address, user?: Address): Promise<Pledges> {
+  if (isDemo(client)) {
+    const all = demoReads.pledges();
+    return { ...all, pledges: orderPledges(all.pledges) };
+  }
+  const factory = { address: d.floorPledgeFactory, abi: floorPledgeFactoryAbi } as const;
+  const engine = { address: d.buybackEngine, abi: buybackEngineAbi } as const;
+  const [count, listed, owner, royalty, userIsSteward] = await Promise.all([
+    readContract(client, { ...factory, functionName: "pledgeCountOf", args: [collection] }),
+    readContract(client, { ...factory, functionName: "pledgesOf", args: [collection, 0n, BigInt(MAX_PLEDGES)] }),
+    readContract(client, { ...engine, functionName: "collectionOwner", args: [collection] }),
+    readRoyalty(client, collection),
+    user ? readContract(client, { ...engine, functionName: "isSteward", args: [collection, user] }) : false,
+  ]);
+  // Anyone can add to a collection's list, so it may take many pages. However long it is, the pledges of the
+  // collection's owner, the visitor's, and the one that receives the royalties are always shown.
+  const by = [owner, user].filter((a): a is Address => !!a && a !== zeroAddress);
+  const [own, royaltyIsPledge] = await Promise.all([
+    Promise.all(by.map((a) => readContract(client, { ...factory, functionName: "pledgesBy", args: [a, 0n, BigInt(MAX_PLEDGES)] }))),
+    royalty ? readContract(client, { ...factory, functionName: "isPledge", args: [royalty.receiver] }) : false,
+  ]);
+  const addresses = [...new Set([...listed, ...own.flat(), ...(royalty && royaltyIsPledge ? [royalty.receiver] : [])].map((a) => getAddress(a)))];
+  const all = await Promise.all(
+    addresses.map(async (address): Promise<Pledge> => {
+      const pledge = { address, abi: floorPledgeAbi } as const;
+      const [target, project, pendingProject, share, nextBps, nextAt, lockedUntil, waiting, owedToProject, totalToFloor, totalToProject] = await Promise.all([
+        readContract(client, { ...pledge, functionName: "collection" }),
+        readContract(client, { ...pledge, functionName: "project" }),
+        readContract(client, { ...pledge, functionName: "pendingProject" }),
+        readContract(client, { ...pledge, functionName: "pledgeBps" }),
+        readContract(client, { ...pledge, functionName: "nextPledgeBps" }),
+        readContract(client, { ...pledge, functionName: "nextPledgeAt" }),
+        readContract(client, { ...pledge, functionName: "lockedUntil" }),
+        readContract(client, { ...pledge, functionName: "pending" }),
+        readContract(client, { ...pledge, functionName: "owedToProject" }),
+        readContract(client, { ...pledge, functionName: "totalToFloor" }),
+        readContract(client, { ...pledge, functionName: "totalToProject" }),
+      ]);
+      return {
+        address,
+        collection: target,
+        project,
+        pendingProject: pendingProject === zeroAddress ? undefined : pendingProject,
+        bps: share,
+        next: nextAt !== 0 ? { bps: nextBps, at: nextAt } : undefined,
+        lockedUntil,
+        waiting: { toFloor: waiting[0], toProject: waiting[1] },
+        owedToProject,
+        totalToFloor,
+        totalToProject,
+        byOwner: owner !== zeroAddress && project.toLowerCase() === owner.toLowerCase(),
+        receivesRoyalty: royalty?.receiver.toLowerCase() === address.toLowerCase(),
+      };
+    }),
+  );
+  return {
+    pledges: orderPledges(all.filter((p) => p.collection.toLowerCase() === collection.toLowerCase())),
+    count: Number(count),
+    collectionOwner: owner === zeroAddress ? undefined : owner,
+    royalty,
+    userIsSteward,
+  };
+}
+
+/** The pledges a visitor should see first: the project's own, then the one royalties reach, then the most generous. */
+export function orderPledges(pledges: Pledge[]): Pledge[] {
+  const rank = (p: Pledge) => (p.byOwner ? 2 : 0) + (p.receivesRoyalty ? 1 : 0);
+  return [...pledges].sort((a, b) => rank(b) - rank(a) || (a.totalToFloor === b.totalToFloor ? 0 : a.totalToFloor < b.totalToFloor ? 1 : -1));
+}
+
+/** The free test collection (src/testnet/TestCollection.sol): how many the visitor may still mint. Undefined if this is another contract. */
+export async function readTestMint(client: Client, collection: Address, user: Address): Promise<{ left: number; perMint: number } | undefined> {
+  if (isDemo(client)) return undefined;
+  const nft = { address: collection, abi: testCollectionAbi } as const;
+  try {
+    const [minted, perWallet, perMint] = await Promise.all([
+      readContract(client, { ...nft, functionName: "mintedBy", args: [user] }),
+      readContract(client, { ...nft, functionName: "MAX_PER_WALLET" }),
+      readContract(client, { ...nft, functionName: "MAX_PER_MINT" }),
+    ]);
+    return { left: Number(perWallet - minted), perMint: Number(perMint) };
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------- overview
@@ -135,8 +366,8 @@ export type Overview = {
   floorBid: FloorBid;
   /** SalesFloorOracle: read by the Vault. */
   salesFloor: Floor;
-  /** PushFloorOracle: read by the PredictionMarket. */
-  pushFloor: Floor;
+  /** PushFloorOracle: read by the PredictionMarket. Undefined when neither is deployed. */
+  pushFloor?: Floor;
   /** Every deposit the vault ever registered, all collections. */
   holdingCount: bigint;
   /** Holdings of this collection still inside the vault (not sold or raffled). */
@@ -146,13 +377,15 @@ export type Overview = {
   /**
    * Whether the Marketplace treats the collection as supported. Only then are its fees earmarked for
    * its own buybacks, do its trades earn points and do its collection-offer fills feed the oracle.
+   * Undefined when this deployment has no marketplace.
    */
-  marketplaceSupported: boolean;
+  marketplaceSupported?: boolean;
   /** Share of the collection's fees paid to the NFT project itself. `bps` 0 means none. */
   projectShare: { recipient: Address; bps: number };
   /** Project shares the connected user can claim from the Treasury (as a recipient, any collection). */
   userProjectShareOwed?: bigint;
-  totalPoints: bigint;
+  /** Undefined when this deployment has no points. */
+  totalPoints?: bigint;
   /** True while a raffle draw is in flight: pending points cannot be activated until it ends. */
   pointsFrozen: boolean;
   /** Active points: the user's weight in raffles. */
@@ -171,6 +404,7 @@ export async function readOverview(
   user?: Address,
 ): Promise<Overview> {
   if (isDemo(client)) return demoReads.overview();
+  const hasPoints = isPresent(d.points);
   const pts = { address: d.points, abi: pointsAbi } as const;
   const treasury = { address: d.treasury, abi: treasuryAbi } as const;
   const [
@@ -188,13 +422,13 @@ export async function readOverview(
   ] = await Promise.all([
       readFloorBid(client, d, collection),
       readFloor(client, d.salesFloorOracle, collection),
-      readFloor(client, d.pushFloorOracle, collection),
+      isPresent(d.pushFloorOracle) ? readFloor(client, d.pushFloorOracle, collection) : undefined,
       readHoldings(client, d),
-      readContract(client, { address: d.marketplace, abi: marketplaceAbi, functionName: "isSupported", args: [collection] }),
-      readContract(client, { ...pts, functionName: "totalPoints" }),
-      readContract(client, { ...pts, functionName: "freezeCount" }),
-      user ? readContract(client, { ...pts, functionName: "pointsOf", args: [user] }) : undefined,
-      user ? readContract(client, { ...pts, functionName: "pendingOf", args: [user] }) : undefined,
+      isPresent(d.marketplace) ? readContract(client, { address: d.marketplace, abi: marketplaceAbi, functionName: "isSupported", args: [collection] }) : undefined,
+      hasPoints ? readContract(client, { ...pts, functionName: "totalPoints" }) : undefined,
+      hasPoints ? readContract(client, { ...pts, functionName: "freezeCount" }) : 0n,
+      hasPoints && user ? readContract(client, { ...pts, functionName: "pointsOf", args: [user] }) : undefined,
+      hasPoints && user ? readContract(client, { ...pts, functionName: "pendingOf", args: [user] }) : undefined,
       readContract(client, { ...treasury, functionName: "projectShareOf", args: [collection] }),
       user ? readContract(client, { ...treasury, functionName: "owedTo", args: [user] }) : undefined,
     ]);
@@ -520,7 +754,7 @@ export type VaultState = {
   draw: UnlockDraw;
   /** Per collection with holdings listed, keyed by lower-case address. */
   collections: Record<string, VaultCollection>;
-  /** `Vault.playersShareBps`: the share of purchases set aside for players. */
+  /** `Vault.playersShareBps`: the share of purchases set aside for players, in collections that take part. */
   playersShareBps: number;
 };
 
@@ -555,6 +789,8 @@ export type VaultCollection = {
   held: number;
   /** The current weekly window (`Vault.releaseWindows`); start 0 before the first unlock by draw. */
   window: { start: number; cap: number; used: number };
+  /** `Vault.hasPlayersShare`: some of what the bid buys in this collection is set aside for players. */
+  playersShare: boolean;
 };
 
 /** Whether the current draw result can still be used, and when the next draw can be requested. */
@@ -628,7 +864,7 @@ async function fetchHoldings(client: Client, d: Deployment): Promise<VaultState>
   const collections = Object.fromEntries(
     await Promise.all(
       unique.map(async (collection): Promise<[string, VaultCollection]> => {
-        const [[usable, median], [drawUsable, drawMedian], samples, lastSampleSlot, allowance, held, [start, cap, used]] = await Promise.all([
+        const [[usable, median], [drawUsable, drawMedian], samples, lastSampleSlot, allowance, held, [start, cap, used], playersShare] = await Promise.all([
           readContract(client, { ...vault, functionName: "medianFloor", args: [collection] }),
           readContract(client, { ...vault, functionName: "drawMedianFloor", args: [collection] }),
           readContract(client, { ...vault, functionName: "sampleCount", args: [collection] }),
@@ -636,10 +872,11 @@ async function fetchHoldings(client: Client, d: Deployment): Promise<VaultState>
           readContract(client, { ...vault, functionName: "releaseAllowance", args: [collection] }),
           readContract(client, { ...vault, functionName: "heldCount", args: [collection] }),
           readContract(client, { ...vault, functionName: "releaseWindows", args: [collection] }),
+          readContract(client, { ...vault, functionName: "hasPlayersShare", args: [collection] }),
         ]);
         return [
           collection,
-          { median: usable ? median : undefined, drawMedian: drawUsable ? drawMedian : undefined, samples: Number(samples), lastSampleSlot: Number(lastSampleSlot), allowance: Number(allowance), held: Number(held), window: { start, cap, used } },
+          { median: usable ? median : undefined, drawMedian: drawUsable ? drawMedian : undefined, samples: Number(samples), lastSampleSlot: Number(lastSampleSlot), allowance: Number(allowance), held: Number(held), window: { start, cap, used }, playersShare },
         ];
       }),
     ),
@@ -1337,15 +1574,20 @@ export async function readActivity(
   const wei = (v: bigint) => `${formatEther(v).replace(/(\.\d{0,4})\d*$/, "$1").replace(/\.?0+$/, "") || "0"} ETH`;
   let items: ActivityItem[];
   try {
-    const [made, accepted, buybacks, bets, raffles, rounds, markets] = await Promise.all([
-      getEvents(client, { address: d.marketplace, abi: marketplaceAbi, eventName: "OfferMade", ...range }),
-      getEvents(client, { address: d.marketplace, abi: marketplaceAbi, eventName: "OfferAccepted", ...range }),
+    const none = Promise.resolve([]);
+    const [made, accepted, buybacks, bets, raffles, rounds, markets, pledged, deposits] = await Promise.all([
+      isPresent(d.marketplace) ? getEvents(client, { address: d.marketplace, abi: marketplaceAbi, eventName: "OfferMade", ...range }) : none,
+      isPresent(d.marketplace) ? getEvents(client, { address: d.marketplace, abi: marketplaceAbi, eventName: "OfferAccepted", ...range }) : none,
       getEvents(client, { address: d.buybackEngine, abi: buybackEngineAbi, eventName: "Buyback", ...range }),
-      getEvents(client, { address: d.games, abi: gamesAbi, eventName: "BetPlaced", ...range }),
-      getEvents(client, { address: d.ticketRaffle, abi: ticketRaffleAbi, eventName: "RaffleCreated", ...range }),
-      getEvents(client, { address: d.lottery, abi: lotteryAbi, eventName: "RoundOpened", ...range }),
-      getEvents(client, { address: d.predictionMarket, abi: predictionMarketAbi, eventName: "MarketCreated", ...range }),
+      isPresent(d.games) ? getEvents(client, { address: d.games, abi: gamesAbi, eventName: "BetPlaced", ...range }) : none,
+      isPresent(d.ticketRaffle) ? getEvents(client, { address: d.ticketRaffle, abi: ticketRaffleAbi, eventName: "RaffleCreated", ...range }) : none,
+      isPresent(d.lottery) ? getEvents(client, { address: d.lottery, abi: lotteryAbi, eventName: "RoundOpened", ...range }) : none,
+      isPresent(d.predictionMarket) ? getEvents(client, { address: d.predictionMarket, abi: predictionMarketAbi, eventName: "MarketCreated", ...range }) : none,
+      getEvents(client, { address: d.floorPledgeFactory, abi: floorPledgeFactoryAbi, eventName: "PledgeCreated", ...range }),
+      getEvents(client, { address: d.treasury, abi: treasuryAbi, eventName: "Deposited", ...range }),
     ]);
+    // Deposits come from every module; those of a pledge are the ones no other event describes.
+    const pledges = new Set(pledged.map((l) => l.args.pledge.toLowerCase()));
     const key = (log: { blockNumber: bigint; logIndex: number }) => `${log.blockNumber}-${log.logIndex}`;
     items = [
       ...made.map((l) => ({
@@ -1404,6 +1646,23 @@ export async function readActivity(
         text: `Prediction market #${l.args.marketId} opened at a ${wei(l.args.startPrice)} floor`,
         blockNumber: l.blockNumber,
       })),
+      ...pledged.map((l) => ({
+        key: key(l),
+        route: "/pledge",
+        module: "Pledge",
+        text: `New pledge: ${Number(l.args.pledgeBps) / 100}% of what it receives goes to the floor`,
+        actor: l.args.project,
+        blockNumber: l.blockNumber,
+      })),
+      ...deposits
+        .filter((l) => pledges.has(l.args.from.toLowerCase()))
+        .map((l) => ({
+          key: key(l),
+          route: "/pledge",
+          module: "Pledge",
+          text: `${wei(l.args.amount)} of royalties reached the floor's budget`,
+          blockNumber: l.blockNumber,
+        })),
     ];
   } catch {
     return [];
@@ -1550,11 +1809,11 @@ export type RandomnessSource = {
   module: "Games" | "Lottery" | "Ticket raffles" | "Vault raffles" | "Vault unlock draw";
   provider: Address;
   /**
-   * "mock": the provider answers like test/mocks/MockRandomness.sol, where whoever calls `fulfill`
-   * picks the number. "unknown": anything else. The app cannot tell the Chainlink adapter from
-   * another contract, so it never says more than that.
+   * "chainlink": it has the code of this repository's adapter and asks Chainlink's own coordinator on this
+   * network. "mock": it answers like test/mocks/MockRandomness.sol, where whoever calls `fulfill` picks the
+   * number. "unknown": anything else.
    */
-  kind: "mock" | "unknown";
+  kind: "chainlink" | "mock" | "unknown";
   /** `kind === "mock"`. */
   isMock: boolean;
 };
@@ -1562,16 +1821,21 @@ export type RandomnessSource = {
 export type FairnessStatus = {
   sources: RandomnessSource[];
   anyMock: boolean;
-  /** At least one provider is not the mock, i.e. is something this app cannot identify. */
+  /** At least one provider is something this app cannot identify. */
   anyUnknown: boolean;
-  /** The owner of the Games contract, who can replace its randomness provider. */
-  gamesOwner: Address;
-  /** Whether that owner is a contract (a timelock or multisig could be) rather than a plain account. */
-  ownerIsContract: boolean;
-  /** `maxWagerBps`: the largest wager as a share of the bankroll. `bankrollShareBps`: the part of each edge the bankroll keeps. */
-  games: { edgeBps: bigint; minBet: bigint; maxExposureBps: bigint; maxTotalExposureBps: bigint; refundTimeout: number; maxWagerBps: bigint; bankrollShareBps: bigint };
-  lottery: { feeBps: bigint; minPot: bigint };
-  ticketRaffle: { feeBps: bigint; minPot: bigint };
+  /** The owner of the contracts, who can replace their randomness providers. */
+  owner: Address;
+  /** What that owner is: "timelock" has the code of OpenZeppelin's, "key" is a single key. */
+  ownerKind: "timelock" | "contract" | "key";
+  /** For a timelock: how many seconds every action of the owner waits in public. */
+  ownerDelay?: number;
+  /**
+   * `maxWagerBps`: the largest wager as a share of the bankroll. `bankrollShareBps`: the part of each
+   * edge the bankroll keeps. Undefined, like the two below, when the deployment leaves the part out.
+   */
+  games?: { edgeBps: bigint; minBet: bigint; maxExposureBps: bigint; maxTotalExposureBps: bigint; refundTimeout: number; maxWagerBps: bigint; bankrollShareBps: bigint };
+  lottery?: { feeBps: bigint; minPot: bigint };
+  ticketRaffle?: { feeBps: bigint; minPot: bigint };
 };
 
 async function isMockRandomness(client: Client, provider: Address): Promise<boolean> {
@@ -1588,53 +1852,85 @@ async function isMockRandomness(client: Client, provider: Address): Promise<bool
   }
 }
 
+/** Chainlink's VRF v2.5 coordinators, from docs.chain.link/vrf/v2-5/supported-networks. */
+const COORDINATORS: Record<number, Address> = {
+  1: "0xD7f86b4b8Cae7D942340FF628F82735b7a20893a",
+  8453: "0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634",
+  11155111: "0x9DdfaCa8183c41ad55329BdeeD9F6A8d53168B1B",
+  84532: "0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE",
+};
+const adapterAbi = parseAbi(["function coordinator() view returns (address)"]);
+const timelockAbi = parseAbi(["function getMinDelay() view returns (uint256)"]);
+
+async function readProviderKind(client: Client, provider: Address): Promise<RandomnessSource["kind"]> {
+  if (!isKnownCode(await getCode(client, { address: provider }), chainlinkAdapterCode)) return (await isMockRandomness(client, provider)) ? "mock" : "unknown";
+  // the adapter's own code answers here, so the answer can be believed
+  const coordinator = await readContract(client, { address: provider, abi: adapterAbi, functionName: "coordinator" });
+  return coordinator === COORDINATORS[client.chain?.id ?? 0] ? "chainlink" : "unknown";
+}
+
+async function readOwnerKind(client: Client, owner: Address): Promise<Pick<FairnessStatus, "ownerKind" | "ownerDelay">> {
+  const code = await getCode(client, { address: owner });
+  if (!code || code === "0x" || isDelegatedKey(code)) return { ownerKind: "key" };
+  if (!isKnownCode(code, timelockCode)) return { ownerKind: "contract" };
+  return { ownerKind: "timelock", ownerDelay: Number(await readContract(client, { address: owner, abi: timelockAbi, functionName: "getMinDelay" })) };
+}
+
+async function readGamesTerms(client: Client, d: Deployment): Promise<FairnessStatus["games"]> {
+  if (!isPresent(d.games)) return undefined;
+  const games = { address: d.games, abi: gamesAbi } as const;
+  const [edgeBps, minBet, maxExposureBps, maxTotalExposureBps, refundTimeout, maxWagerBps, bankrollShareBps] = await Promise.all([
+    readContract(client, { ...games, functionName: "edgeBps" }),
+    readContract(client, { ...games, functionName: "minBet" }),
+    readContract(client, { ...games, functionName: "maxExposureBps" }),
+    readContract(client, { ...games, functionName: "MAX_TOTAL_EXPOSURE_BPS" }),
+    readContract(client, { ...games, functionName: "REFUND_TIMEOUT" }),
+    readContract(client, { ...games, functionName: "maxWagerBps" }),
+    readContract(client, { ...games, functionName: "bankrollShareBps" }),
+  ]);
+  return { edgeBps, minBet, maxExposureBps, maxTotalExposureBps, refundTimeout: Number(refundTimeout), maxWagerBps, bankrollShareBps };
+}
+
+/** The fee and minimum pot new lottery rounds or ticket raffles get. */
+async function readPotTerms(client: Client, address: Address): Promise<{ feeBps: bigint; minPot: bigint } | undefined> {
+  if (!isPresent(address)) return undefined;
+  // the two contracts share these getters
+  const pot = { address, abi: lotteryAbi } as const;
+  const [feeBps, minPot] = await Promise.all([readContract(client, { ...pot, functionName: "feeBps" }), readContract(client, { ...pot, functionName: "minPot" })]);
+  return { feeBps, minPot };
+}
+
 /** The on-chain facts the fairness claim depends on, for the connected chain. */
 export async function readFairnessStatus(client: Client, d: Deployment): Promise<FairnessStatus> {
   if (isDemo(client)) return demoReads.fairness();
-  const games = { address: d.games, abi: gamesAbi } as const;
-  const lottery = { address: d.lottery, abi: lotteryAbi } as const;
-  const ticketRaffle = { address: d.ticketRaffle, abi: ticketRaffleAbi } as const;
-  const [gamesRng, lotteryRng, ticketRng, vaultRng, unlockRng, gamesOwner, edgeBps, minBet, maxExposureBps, maxTotalExposureBps, refundTimeout, lotteryFee, lotteryMinPot, raffleFee, raffleMinPot, maxWagerBps, bankrollShareBps] =
-    await Promise.all([
-      readContract(client, { ...games, functionName: "randomness" }),
-      readContract(client, { ...lottery, functionName: "randomness" }),
-      readContract(client, { ...ticketRaffle, functionName: "randomness" }),
-      readContract(client, { address: d.vaultRaffle, abi: vaultRaffleAbi, functionName: "randomness" }),
-      readContract(client, { address: d.vault, abi: vaultAbi, functionName: "randomness" }),
-      readContract(client, { ...games, functionName: "owner" }),
-      readContract(client, { ...games, functionName: "edgeBps" }),
-      readContract(client, { ...games, functionName: "minBet" }),
-      readContract(client, { ...games, functionName: "maxExposureBps" }),
-      readContract(client, { ...games, functionName: "MAX_TOTAL_EXPOSURE_BPS" }),
-      readContract(client, { ...games, functionName: "REFUND_TIMEOUT" }),
-      readContract(client, { ...lottery, functionName: "feeBps" }),
-      readContract(client, { ...lottery, functionName: "minPot" }),
-      readContract(client, { ...ticketRaffle, functionName: "feeBps" }),
-      readContract(client, { ...ticketRaffle, functionName: "minPot" }),
-      readContract(client, { ...games, functionName: "maxWagerBps" }),
-      readContract(client, { ...games, functionName: "bankrollShareBps" }),
-    ]);
-  const providers = [
-    ["Games", gamesRng],
-    ["Lottery", lotteryRng],
-    ["Ticket raffles", ticketRng],
-    ["Vault raffles", vaultRng],
-    ["Vault unlock draw", unlockRng],
-  ] as const;
-  const [mocks, ownerCode] = await Promise.all([
-    Promise.all(providers.map(([, provider]) => isMockRandomness(client, provider))),
-    getCode(client, { address: gamesOwner }),
+  // every module that draws has the same `randomness` getter
+  const draws = (
+    [
+      ["Games", d.games],
+      ["Lottery", d.lottery],
+      ["Ticket raffles", d.ticketRaffle],
+      ["Vault raffles", d.vaultRaffle],
+      ["Vault unlock draw", d.vault],
+    ] as const
+  ).filter(([, address]) => isPresent(address));
+  const [providers, owner, games, lottery, ticketRaffle] = await Promise.all([
+    Promise.all(draws.map(([, address]) => readContract(client, { address, abi: vaultAbi, functionName: "randomness" }))),
+    readContract(client, { address: d.vault, abi: vaultAbi, functionName: "owner" }),
+    readGamesTerms(client, d),
+    readPotTerms(client, d.lottery),
+    readPotTerms(client, d.ticketRaffle),
   ]);
-  const sources = providers.map(([module, provider], i): RandomnessSource => ({ module, provider, kind: mocks[i] ? "mock" : "unknown", isMock: mocks[i] }));
+  const [kinds, ownerFacts] = await Promise.all([Promise.all(providers.map((provider) => readProviderKind(client, provider))), readOwnerKind(client, owner)]);
+  const sources = draws.map(([module], i): RandomnessSource => ({ module, provider: providers[i], kind: kinds[i], isMock: kinds[i] === "mock" }));
   return {
     sources,
-    anyMock: mocks.some(Boolean),
-    anyUnknown: mocks.some((mock) => !mock),
-    gamesOwner,
-    ownerIsContract: ownerCode !== undefined && ownerCode !== "0x",
-    games: { edgeBps, minBet, maxExposureBps, maxTotalExposureBps, refundTimeout: Number(refundTimeout), maxWagerBps, bankrollShareBps },
-    lottery: { feeBps: lotteryFee, minPot: lotteryMinPot },
-    ticketRaffle: { feeBps: raffleFee, minPot: raffleMinPot },
+    anyMock: kinds.includes("mock"),
+    anyUnknown: kinds.includes("unknown"),
+    owner,
+    ...ownerFacts,
+    games,
+    lottery,
+    ticketRaffle,
   };
 }
 

@@ -21,8 +21,13 @@ export type Deployment = {
   vaultRandomness: Address;
   ticketRaffleRandomness: Address;
   lotteryRandomness: Address;
+  floorPledgeFactory: Address;
+  floorSweeper: Address;
+  weth: Address;
   owner: Address;
   demoCollection?: Address;
+  /** The first block that can hold one of its events. */
+  deployBlock?: number;
 };
 
 /** Keyed by chain id. A chain without an entry has no known deployment. The local anvil chain

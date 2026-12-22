@@ -1,9 +1,9 @@
 // Reads the visualisations need on top of lib/reads.ts, as plain functions for `useRead`.
 import type { Address, Client } from "viem";
-import { demoBidEvents, demoBidStart, demoOwnedTokens, demoReads, isDemo } from "../demo/sim";
+import { demoBidClimbs, demoReads, isDemo } from "../demo/sim";
 import type { Deployment } from "../generated/addresses";
 import { readFloor, type Floor } from "../lib/reads";
-import type { BidEvent } from "./curves";
+import type { Climb } from "./curves";
 
 /** The sales-oracle floor (the one the Vault reads) of each collection, keyed by lower-case address. */
 export async function readSalesFloors(client: Client, d: Deployment, collections: readonly Address[]): Promise<Record<string, Floor>> {
@@ -16,15 +16,9 @@ export async function readSalesFloors(client: Client, d: Deployment, collections
   return Object.fromEntries(unique.map((c, i) => [c, floors[i]]));
 }
 
-export type BidHistory = { events: BidEvent[]; first: { time: number; base: bigint } | undefined };
-
+const NO_CLIMBS: readonly Climb[] = [];
 /**
- * What ended each past climb of the bid curve, for the chart. The demo keeps that; on a chain the
- * chart draws the climb that is running now (its start and base are on-chain) and no earlier ones.
+ * The bid's past climbs, for the chart. The demo keeps them; on a chain the chart draws the climb that
+ * is running now (its start is on the chain) and no earlier ones.
  */
-export function bidHistory(demo: boolean): BidHistory {
-  return demo ? { events: demoBidEvents(), first: demoBidStart() } : { events: [], first: undefined };
-}
-
-/** Tokens the visitor can pick from without typing an id. Only the demo knows them. */
-export const ownedTokens = (demo: boolean): bigint[] => (demo ? demoOwnedTokens() : []);
+export const bidHistory = (demo: boolean): readonly Climb[] => (demo ? demoBidClimbs() : NO_CLIMBS);

@@ -9,11 +9,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEther, type Address } from "viem";
 import { DEMO_COLLECTION, DEMO_DEPLOYMENT as demo, DEMO_USER, demoBidFills, demoReads, demoWithholdRandomness, demoWrite, resetDemo } from "../src/demo/sim";
-import { buybackEngineAbi, erc721Abi, gamesAbi, treasuryAbi } from "../src/generated/abis";
+import { erc721Abi, gamesAbi, testCollectionAbi, treasuryAbi } from "../src/generated/abis";
 import {
   acceptOfferCall,
   approveCall,
   buyLotteryTicketsCall,
+  configureBidCall,
+  depositCall,
   depositHouseCall,
   drawLotteryCall,
   executeDepositHouseCall,
@@ -28,7 +30,7 @@ import {
 } from "../src/lib/calls";
 import { depositSpreadBps, housePoints, previewDeposit, quietDeposit, readHouse, readHouseEvents, redeemSpreadBps } from "../src/lib/house";
 import { gameLimits, maxGameWager, readBetProof, readDrawProof, readExpectedProceeds, readFloorBid, readGames, readHoldings, readLottery, readPoints, readUserBets, type GameBet } from "../src/lib/reads";
-import { client, DAY, deployment, gained, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
+import { bidAtBase, client, DAY, deployment, gained, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
 
 if (!ready) console.warn("SKIPPED: needs anvil on 127.0.0.1:8545 with Deploy.s.sol and SeedLocal.s.sol run, and `npm run sync`.");
 
@@ -48,7 +50,7 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
   async function simulate<T>(body: (write: (call: Call) => Promise<void>) => Promise<T>): Promise<T> {
     vi.useFakeTimers();
     try {
-      resetDemo();
+      resetDemo({ outsideSales: false });
       return await body(async (call) => {
         const outcome = demoWrite(call).then(
           () => undefined,
@@ -66,6 +68,8 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
   beforeAll(async () => {
     [owner, seller, buyer, user] = await client.getAddresses();
     outer = await client.snapshot();
+    // the demo's marketplace sales carry no royalty; the seed's go to the collection's pledge
+    await send(owner, raw(collection, testCollectionAbi, "setRoyalty", [owner, 0n]));
     // the demo's settings: a tenth of every fee goes to the project
     await send(owner, raw(d.treasury, treasuryAbi, "setProjectShare", [collection, project, 1_000]));
   });
@@ -97,7 +101,7 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
         sellerPoints,
         // the simulated offerer activates its points at once, so they show in the total; the
         // visitor's stay pending, as on the chain
-        offererPoints: demoReads.overview().totalPoints - before.total,
+        offererPoints: demoReads.overview().totalPoints! - before.total!,
         remaining: demoReads.openOffers().offers.find((o) => o.id === 1n)!.remaining,
       };
     });
@@ -127,8 +131,10 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
     expect(sim.remaining).toBe(2);
   });
 
-  it("sales into the floor bid: the price, the new base, and a sale limited by a thin budget", async () => {
-    // Four sales, each after the curve has climbed for almost three days. Both start with 5 ETH.
+  it("sales into the floor bid: the price, the next climb, a sale limited by a thin budget, and money after that", async () => {
+    // Four sales, each after the bid has climbed for almost three days. Both start with 5 ETH. The last
+    // one empties the budget. Then money arrives twice, the terms change, and two more tokens are sold.
+    const terms = { basePrice: 2n * ETH, maxPrice: 3n * ETH, growthBpsPerDay: 2_000, stepDownBps: 1_000 };
     const sim = await simulate(async (write) => {
       const start = demoReads.floorBid();
       const sales = [];
@@ -139,17 +145,30 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
         await write(sellCall(demo, DEMO_COLLECTION, token, 0n));
         const after = demoReads.floorBid();
         const fill = demoBidFills().at(-1)!;
-        sales.push({ elapsed: fill.time - before.lastReset, price: demoReads.balance() - balance, base: after.basePrice, budget: after.budget, limited: demoReads.balance() - balance === before.budget });
+        sales.push({ elapsed: fill.time - before.lastReset, price: demoReads.balance() - balance, base: after.basePrice, from: after.fromPrice, budget: after.budget, limited: demoReads.balance() - balance === before.budget });
       }
-      return { start, sales, vault: demoReads.holdings().holdings.slice(0, 4).map((h) => h.purchasePrice) };
+      const emptiedAt = demoReads.floorBid().lastReset;
+      const steps = [];
+      for (const [wait, call] of [
+        [100_000, depositCall(demo, DEMO_COLLECTION, parseEther("0.01"))],
+        [400_000, depositCall(demo, DEMO_COLLECTION, 3n * ETH)],
+        [30_000, configureBidCall(demo, DEMO_COLLECTION, terms)],
+        [60_000, sellCall(demo, DEMO_COLLECTION, 5n, 0n)],
+        [150_000, sellCall(demo, DEMO_COLLECTION, 6n, 0n)],
+      ] as const) {
+        await vi.advanceTimersByTimeAsync(wait);
+        const balance = demoReads.balance();
+        await write(call);
+        const { basePrice, fromPrice, lastReset, budget } = demoReads.floorBid();
+        steps.push({ after: lastReset - emptiedAt, basePrice, fromPrice, budget, moved: demoReads.balance() - balance });
+      }
+      return { start, sales, steps, vault: demoReads.holdings().holdings.slice(0, 6).map((h) => h.purchasePrice) };
     });
 
-    // the demo's curve on the chain: the same base, cap and growth, and its 15% step
+    // the demo's bid on the chain: at the same base, with the same cap and growth, and its 15% step
     const { start } = sim;
-    let lastReset = await timeOf(
-      await send(owner, raw(d.buybackEngine, buybackEngineAbi, "configureBid", [collection, start.basePrice, start.maxPrice, start.growthBpsPerDay, start.stepDownBps, true])),
-    );
-    expect(await readFloorBid(client, d, collection)).toMatchObject({ budget: start.budget, basePrice: start.basePrice, minBid: start.minBid, stepDownBps: 1_500 });
+    let lastReset = await bidAtBase(owner, d.buybackEngine, collection, start.basePrice, start.maxPrice, start.growthBpsPerDay, start.stepDownBps);
+    expect(await readFloorBid(client, d, collection)).toMatchObject({ budget: start.budget, basePrice: start.basePrice, fromPrice: start.fromPrice, stepDownBps: 1_500 });
     const chain = [];
     for (const [i, token] of [1n, 2n, 3n, 4n].entries()) {
       // the owner's tokens are approved for the engine by the seed
@@ -159,18 +178,31 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
       const after = await readFloorBid(client, d, collection);
       expect(await timeOf(receipt)).toBe(lastReset + sim.sales[i].elapsed);
       lastReset = after.lastReset;
-      chain.push({ price: await gained(owner, balance, receipt), base: after.basePrice, budget: after.budget });
+      chain.push({ price: await gained(owner, balance, receipt), base: after.basePrice, from: after.fromPrice, budget: after.budget });
     }
 
     for (const [i, sale] of sim.sales.entries()) {
-      expect({ sale: i + 1, price: sale.price, base: sale.base, budget: sale.budget }).toEqual({ sale: i + 1, ...chain[i] });
+      expect({ sale: i + 1, price: sale.price, base: sale.base, from: sale.from, budget: sale.budget }).toEqual({ sale: i + 1, ...chain[i] });
     }
     // the first three are paid the curve; the fourth is paid what the budget holds, which pulls
     // the base down by the three-step rule
     expect(sim.sales.map((s) => s.limited)).toEqual([false, false, false, true]);
     expect(chain[3].budget).toBe(0n);
     expect(chain[3].price).toBe(chain[2].budget);
-    expect((await readHoldings(client, d)).holdings.slice(0, 4).map((h) => h.purchasePrice)).toEqual(sim.vault);
+
+    // what follows an empty budget, at the same distances in time
+    const emptiedAt = lastReset;
+    const calls = [depositCall(d, collection, parseEther("0.01")), depositCall(d, collection, 3n * ETH), configureBidCall(d, collection, terms), sellCall(d, collection, 5n, 0n), sellCall(d, collection, 6n, 0n)];
+    for (const [i, call] of calls.entries()) {
+      const balance = await client.getBalance({ address: owner });
+      await client.setNextBlockTimestamp({ timestamp: BigInt(emptiedAt + sim.steps[i].after) });
+      const receipt = await send(owner, call);
+      const { basePrice, fromPrice, lastReset: at, budget } = await readFloorBid(client, d, collection);
+      expect({ step: i + 1, after: at - emptiedAt, basePrice, fromPrice, budget, moved: await gained(owner, balance, receipt) }).toEqual({ step: i + 1, ...sim.steps[i] });
+    }
+    // the first money finds no bid, so the climb starts from almost nothing; the second finds the first
+    expect(sim.steps.slice(0, 2).map((s) => s.fromPrice)).toEqual([parseEther("0.0001"), parseEther("0.01")]);
+    expect((await readHoldings(client, d)).holdings.slice(0, 6).map((h) => h.purchasePrice)).toEqual(sim.vault);
   });
 
   it("the vault: one purchase in five goes to players, with its 30-day lock; the others wait 90 days for the draw", async () => {
@@ -182,7 +214,6 @@ describe.skipIf(!ready)("the demo simulator agrees with the contracts", () => {
       return { share: v.playersShareBps, held: v.holdings.slice(0, 5).reverse().map((h) => ({ players: h.players, lock: h.lockedUntil - h.acquiredAt, status: h.status })) };
     });
 
-    await send(owner, raw(d.buybackEngine, buybackEngineAbi, "setFillCooldown", [collection, 0n]));
     for (const token of [1n, 2n, 3n, 4n, 5n]) await send(owner, sellCall(d, collection, token, 0n));
     const v = await readHoldings(client, d);
     const chain = { share: v.playersShareBps, held: v.holdings.slice(0, 5).reverse().map((h) => ({ players: h.players, lock: h.lockedUntil - h.acquiredAt, status: h.status })) };

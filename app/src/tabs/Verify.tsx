@@ -4,10 +4,10 @@ import type { Address, Hash } from "viem";
 import { useChainId, useChains } from "wagmi";
 import { useProtocol, useRead } from "../hooks";
 import { recomputeBet, splitPot } from "../lib/fairness";
-import { bps, eth } from "../lib/format";
+import { betNumber, bps, eth } from "../lib/format";
 import { readBetProof, readDrawProof, readFairnessStatus, readGames, SLOTS_PAY_TABLE } from "../lib/reads";
 import { Addr, Modal, Notice, QueryView } from "../ui";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 
 /** A transaction hash: click to copy; linked to the chain's block explorer when it has one. */
 export function TxHash({ hash, label }: { hash: Hash; label: string }) {
@@ -48,7 +48,7 @@ function Match({ ok, partial, children }: { ok: boolean; partial?: string; child
 }
 
 function BetProofView({ requestId, collection }: { requestId: bigint; collection?: Address }) {
-  const query = useRead(["betProof", requestId.toString()], (c, d) => readBetProof(c, d, requestId, LOGS_FROM_BLOCK));
+  const query = useRead(["betProof", requestId.toString()], (c, d) => readBetProof(c, d, requestId, firstBlock(d)));
   // How the edge is shared between the bankroll and buybacks, as the contract has it set now.
   const kept = useRead(["games", collection, undefined], (c, d) => readGames(c, d, collection!), !!collection).data?.bankrollShareBps;
   return (
@@ -172,7 +172,7 @@ function BetProofView({ requestId, collection }: { requestId: bigint; collection
 }
 
 function DrawProofView({ kind, id, ticketPrice, feeBps }: { kind: "lottery" | "ticketRaffle"; id: bigint; ticketPrice: bigint; feeBps: bigint }) {
-  const query = useRead(["drawProof", kind, id.toString()], (c, d) => readDrawProof(c, d, kind, id, LOGS_FROM_BLOCK));
+  const query = useRead(["drawProof", kind, id.toString()], (c, d) => readDrawProof(c, d, kind, id, firstBlock(d)));
   return (
     <QueryView query={query} lines={5}>
       {(proof) => {
@@ -222,7 +222,7 @@ type VerifyTarget =
 export function VerifyButton(props: VerifyTarget) {
   const [open, setOpen] = useState(false);
   const title =
-    props.kind === "bet" ? `Verify bet #${props.requestId}` : props.kind === "lottery" ? `Verify the draw of round #${props.id}` : `Verify the draw of raffle #${props.id}`;
+    props.kind === "bet" ? `Verify bet #${betNumber(props.requestId)}` : props.kind === "lottery" ? `Verify the draw of round #${props.id}` : `Verify the draw of raffle #${props.id}`;
   return (
     <>
       <button type="button" className="btn secondary small" onClick={() => setOpen(true)}>
@@ -235,7 +235,7 @@ export function VerifyButton(props: VerifyTarget) {
   );
 }
 
-/** Shown on every game screen of a deployment whose randomness comes from the local mock. */
+/** Shown on every game screen, unless every number there comes from Chainlink VRF. */
 export function RandomnessNotice() {
   const { demo, deployment } = useProtocol();
   const status = useRead(["fairness"], readFairnessStatus, !!deployment);
@@ -243,6 +243,6 @@ export function RandomnessNotice() {
   if (status.isError) return <Notice>The randomness provider of this deployment could not be read, so nothing is known about how results are drawn here. See the Fairness page.</Notice>;
   if (!status.data) return null;
   if (status.data.anyMock) return <Notice>Local mock randomness: whoever settles picks the number. Not fair, for testing only.</Notice>;
-  // never "not the mock": the app cannot identify any other provider
-  return <Notice>The randomness provider of this deployment is unknown to this app: it cannot tell the Chainlink adapter from any other contract. Check it on the Fairness page.</Notice>;
+  if (!status.data.anyUnknown) return null;
+  return <Notice>This app does not recognise every randomness provider of this deployment, so it cannot say how results are drawn here. See the Fairness page.</Notice>;
 }

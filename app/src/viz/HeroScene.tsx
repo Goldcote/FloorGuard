@@ -6,7 +6,7 @@
 // One canvas, redrawn per frame only while it is on screen and the tab is visible. Reduced motion
 // gets the same picture, redrawn once a second with nothing drifting.
 import { useEffect, useRef } from "react";
-import { demoBidEvents, demoBidStart, demoNow, demoReads } from "../demo/sim";
+import { demoBidClimbs, demoNow, demoReads } from "../demo/sim";
 import { bidAt, bidPolyline, bidSegments, DAY, toEth, tokenPattern } from "./curves";
 import { clamp, lerp, useFrame, useInView, useReducedMotion, useThemeVersion } from "./motion";
 
@@ -158,7 +158,7 @@ export function HeroScene({ onReadout }: { onReadout?: (r: { bid: number; floor:
     // the bid, live from the simulation: solid where it has been, dashed where its rule takes it
     // next if nobody sells into it
     const span = 2.2 * DAY;
-    const segments = bidSegments(bid, demoBidEvents(), demoBidStart(), now);
+    const segments = bidSegments(bid, demoBidClimbs(), now);
     const running = segments[segments.length - 1];
     const left = Math.max(running.from, now - 1.5 * DAY) - 0.1 * span;
     const xRight = w * (narrow ? 0.94 : 0.62);

@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { useProtocol, useRead } from "../hooks";
 import { cancelDepositHouseCall, cancelRedeemHouseCall, depositHouseCall, executeDepositHouseCall, executeRedeemHouseCall, redeemHouseCall } from "../lib/calls";
-import { bps, eth } from "../lib/format";
+import { bps, eth, fixed } from "../lib/format";
 import {
   DEFAULT_SPREAD_BPS,
   depositSpreadBps,
@@ -38,7 +38,7 @@ import { HouseChart } from "../viz/charts";
 import { toEth } from "../viz/curves";
 import { Num } from "../viz/motion";
 import { LiveDot } from "../viz/parts";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 
 /** Shares in units of a million raw shares (what 1 wei bought at the first deposit). */
 const units = (shares: bigint, digits = 4) => eth(shares / SHARE_UNIT, digits);
@@ -68,7 +68,7 @@ function Vessel({ h }: { h: HouseState }) {
             <i className="vessel-key free" /> Free bankroll
           </dt>
           <dd>
-            <Num value={toEth(h.bankroll)} format={(n) => n.toFixed(4)} /> <small>ETH</small>
+            <Num value={toEth(h.bankroll)} format={(n) => fixed(n, 4)} /> <small>ETH</small>
           </dd>
           <dd className="muted small">What redemptions are paid out of</dd>
         </div>
@@ -77,7 +77,7 @@ function Vessel({ h }: { h: HouseState }) {
             <i className="vessel-key reserved" /> Set aside for open bets
           </dt>
           <dd>
-            <Num value={toEth(h.reserved)} format={(n) => n.toFixed(4)} /> <small>ETH</small>
+            <Num value={toEth(h.reserved)} format={(n) => fixed(n, 4)} /> <small>ETH</small>
           </dd>
           <dd className="muted small">House money a win would pay; back when the bet settles</dd>
         </div>
@@ -86,7 +86,7 @@ function Vessel({ h }: { h: HouseState }) {
             <i className="vessel-key wagers" /> Wagers in play
           </dt>
           <dd>
-            <Num value={toEth(h.openWagers)} format={(n) => n.toFixed(4)} /> <small>ETH</small>
+            <Num value={toEth(h.openWagers)} format={(n) => fixed(n, 4)} /> <small>ETH</small>
           </dd>
           <dd className="muted small">Players' stakes on the open bets; not the house's until they settle</dd>
         </div>
@@ -98,8 +98,8 @@ function Vessel({ h }: { h: HouseState }) {
 export function House() {
   const { deployment: d, user, demo } = useProtocol();
   const { run } = useTx();
-  const query = useRead(["house", user], (c, dep) => readHouse(c, dep, user, LOGS_FROM_BLOCK));
-  const events = useRead(["houseEvents"], (c, dep) => readHouseEvents(c, dep, LOGS_FROM_BLOCK));
+  const query = useRead(["house", user], (c, dep) => readHouse(c, dep, user, firstBlock(dep)));
+  const events = useRead(["houseEvents"], (c, dep) => readHouseEvents(c, dep, firstBlock(dep)));
   const [depositText, setDepositText] = useState("");
   const [redeemText, setRedeemText] = useState("");
   // The most the visitor will give up against fair value when a request is carried out while bets are open.
@@ -231,7 +231,7 @@ export function House() {
                       <div className="house-price">
                         <span className="figure-label">Fair value of one share</span>
                         <strong>
-                          <Num value={price} format={(n) => n.toFixed(6)} /> <small>ETH</small>
+                          <Num value={price} format={(n) => fixed(n, 6)} /> <small>ETH</small>
                         </strong>
                         <span className="muted small">The house's funds, free and set aside, per share. 1 was the price of the first deposit. A share here is a million of the contract's raw shares.</span>
                       </div>

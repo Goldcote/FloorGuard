@@ -8,8 +8,8 @@ import { getBlock, getContractEvents } from "viem/actions";
 /** Largest block range of one request. */
 const WINDOW = BigInt(import.meta.env?.VITE_LOGS_WINDOW || 9_000);
 /**
- * Most windows scanned in one go. A scan that would need more starts later instead and says so:
- * set VITE_LOGS_FROM_BLOCK to the deployment block so that it never comes to that.
+ * Most windows scanned in one go. A scan that would need more starts later instead and says so. A
+ * scan begins at the deployment's first block, so it comes to that only once a deployment is old.
  */
 const MAX_WINDOWS = 40n;
 
@@ -48,7 +48,7 @@ export const getEvents: typeof getContractEvents = (async (client: Client, param
     from = tip.number - WINDOW * MAX_WINDOWS + 1n;
     if (!warned) {
       warned = true;
-      console.warn(`Event history is read from block ${from} only: scanning from block ${params.fromBlock ?? 0n} would take too many requests. Set VITE_LOGS_FROM_BLOCK to the deployment block.`);
+      console.warn(`Event history is read from block ${from} only: scanning from block ${params.fromBlock ?? 0n} would take too many requests. An endpoint that allows longer ranges (VITE_LOGS_WINDOW) reaches further back.`);
     }
   }
   const perClient = cache.get(client) ?? new Map<string, Entry>();

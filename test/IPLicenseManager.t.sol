@@ -13,6 +13,7 @@ contract IPLicenseManagerTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         vaultId = engine.sell(address(nft), 1, 0); // the budget is now empty
@@ -84,7 +85,7 @@ contract IPLicenseManagerTest is Base {
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
         assertTrue(licenses.hasValidLicense(bob, vaultId, CREATOR)); // unlocked but still held
-        vault.startAuctionWithPrices(vaultId, 2 ether, 1 ether);
+        vault.startExitAuction(vaultId, 1 ether);
         vm.stopPrank();
         assertFalse(licenses.hasValidLicense(bob, vaultId, CREATOR));
 

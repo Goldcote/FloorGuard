@@ -1,6 +1,7 @@
-// Pure maths behind the visualisations: the rising bid, the vault's two locks, the falling auction
-// price and the split of a sale. Integer functions mirror the contracts (and src/demo/sim.ts) exactly;
-// the series builders turn them into points to draw. No React, no DOM: test/viz.test.ts covers it.
+// Pure maths behind the visualisations: the climbing bid, the vault's two locks, the falling auction
+// price and the split of a sale. Integer functions mirror the contracts exactly (src/demo/sim.ts uses
+// them too); the series builders turn them into points to draw. No React, no DOM: test/viz.test.ts
+// covers it.
 
 export const DAY = 86_400;
 const BPS = 10_000n;
@@ -11,130 +12,156 @@ export const toEth = (wei: bigint): number => Number(wei) / 1e18;
 // ---------------------------------------------------------------- the rising bid
 
 export type BidConfig = {
+  /** Up to here the bid doubles every six hours; from here it climbs slowly. */
   basePrice: bigint;
   maxPrice: bigint;
+  /** What the bid paid when this climb began; never above the base. */
+  fromPrice: bigint;
   lastReset: number;
+  /** The slow climb, as a share of the base a day. */
   growthBpsPerDay: number;
   stepDownBps: number;
+  /** A paused bid does not climb. Left out: running. */
+  active?: boolean;
 };
 
-/**
- * `BuybackEngine.curvePrice`: min(maxPrice, basePrice * (1 + growth * elapsed / 1 day)). Where the
- * curve stands, whatever the budget can pay.
- */
+/** The constants of `BuybackEngine`. */
+export const ENGINE = {
+  DOUBLING_TIME: 6 * 3_600,
+  /** 0.0001 ETH: the lowest price paid, the lowest base, and where a new bid starts. */
+  MIN_PRICE: 10n ** 14n,
+  MAX_GROWTH_BPS_PER_DAY: 5_000,
+  MAX_STEP_DOWN_BPS: 5_000,
+  /** A cheap sale takes the base down by three steps, never by more than half before the step itself. */
+  MAX_BASE_DROP_BPS: 5_000,
+} as const;
+const atLeastMin = (price: bigint): bigint => (price < ENGINE.MIN_PRICE ? ENGINE.MIN_PRICE : price);
+
+/** How long a climb from `from` takes to reach `base`: the price doubles every six hours, in a straight line per doubling. */
+export function secondsToBase(from: bigint, base: bigint): number {
+  if (from <= 0n || from >= base) return 0;
+  let last = from;
+  let doublings = 0;
+  while (last * 2n <= base) {
+    last *= 2n;
+    doublings++;
+  }
+  const doubling = BigInt(ENGINE.DOUBLING_TIME);
+  return doublings * ENGINE.DOUBLING_TIME + Number(((base - last) * doubling + last - 1n) / last);
+}
+
+/** When the fast climb meets the base (its own start, if it began there). */
+export const bidReachesBaseAt = (c: BidConfig): number => c.lastReset + secondsToBase(c.fromPrice, c.basePrice);
+
+/** `BuybackEngine.curvePrice`: where the climb stands, whatever the budget can pay. */
 export function bidAt(c: BidConfig, now: number): bigint {
-  const elapsed = BigInt(Math.max(0, Math.floor(now - c.lastReset)));
-  const price = c.basePrice + (c.basePrice * BigInt(c.growthBpsPerDay) * elapsed) / (BPS * BigInt(DAY));
+  if (c.active === false) return c.fromPrice;
+  let elapsed = Math.max(0, Math.floor(now - c.lastReset));
+  const untilBase = secondsToBase(c.fromPrice, c.basePrice);
+  if (elapsed < untilBase) {
+    const price = c.fromPrice << BigInt(Math.floor(elapsed / ENGINE.DOUBLING_TIME));
+    return price + (price * BigInt(elapsed % ENGINE.DOUBLING_TIME)) / BigInt(ENGINE.DOUBLING_TIME);
+  }
+  elapsed -= untilBase;
+  const price = c.basePrice + (c.basePrice * BigInt(c.growthBpsPerDay) * BigInt(elapsed)) / (BPS * BigInt(DAY));
   return price > c.maxPrice ? c.maxPrice : price;
 }
 
-/** `BuybackEngine.currentBid`: the curve, limited by what the collection's budget can pay. */
+/**
+ * Seconds until a bid that has just bought is back at the price it paid. It says how many tokens the terms
+ * can buy at one price, however much money there is. Undefined: never, every sale lowers it for good.
+ */
+export function secondsToRecover(growthBpsPerDay: number, stepDownBps: number): number | undefined {
+  if (stepDownBps === 0) return 0;
+  if (growthBpsPerDay === 0) return undefined;
+  return Math.ceil((stepDownBps * 10_000 * DAY) / ((10_000 - stepDownBps) * growthBpsPerDay));
+}
+
+/** `BuybackEngine.currentBid`: the climb, limited by what the collection's budget can pay. */
 export function payableBid(curve: bigint, budget: bigint): bigint {
   return curve < budget ? curve : budget;
 }
 
 /**
- * The base price right after a sale at `price` (`BuybackEngine.sell`): one step below the higher of
- * the sale price and the old base less three steps, never below 1 wei. A sale limited by a thin
- * budget therefore pulls the base down by at most three steps (plus the usual one).
+ * Where the next climb starts and its base after a sale at `price` (`BuybackEngine._sell`). The climb
+ * goes on one step below the sale. The base becomes one step below the higher of the sale and the old
+ * base less three steps (half of it at most), so a sale limited by a thin budget cannot collapse it.
  */
-export function baseAfterFill(price: bigint, previousBase: bigint, stepDownBps: number): bigint {
-  const drop = 3n * BigInt(stepDownBps);
-  let anchor = drop >= BPS ? 0n : (previousBase * (BPS - drop)) / BPS;
+export function afterSale(price: bigint, previousBase: bigint, stepDownBps: number): { basePrice: bigint; fromPrice: bigint } {
+  const step = BPS - BigInt(stepDownBps);
+  const drop = BigInt(Math.min(3 * stepDownBps, ENGINE.MAX_BASE_DROP_BPS));
+  let anchor = (previousBase * (BPS - drop)) / BPS;
   if (price > anchor) anchor = price;
-  const next = (anchor * (BPS - BigInt(stepDownBps))) / BPS;
-  return next === 0n ? 1n : next;
+  return { basePrice: atLeastMin((anchor * step) / BPS), fromPrice: atLeastMin((price * step) / BPS) };
 }
 
-/** When the curve reaches its cap, or undefined if it never rises (no growth, or already capped). */
+/** After money reached a budget that could not cover the climb: it goes on from what the budget held (`onBudgetIncrease`). */
+export const afterLateMoney = (budgetBefore: bigint, base: bigint): { basePrice: bigint; fromPrice: bigint } => ({
+  basePrice: budgetBefore > base ? budgetBefore : base,
+  fromPrice: atLeastMin(budgetBefore),
+});
+
+/**
+ * Where the climb goes on after new terms (`configureBid`, `_restart`): from the standing bid. It starts from
+ * the bottom again if the new base is below that, or if the bid would drop less after a sale than before.
+ */
+export function afterNewTerms(standing: bigint, base: bigint, dropsLess = false): bigint {
+  const from = atLeastMin(standing);
+  return dropsLess || from > base ? ENGINE.MIN_PRICE : from;
+}
+
+/** When the climb reaches its cap, or undefined if it never does. */
 export function bidReachesCapAt(c: BidConfig): number | undefined {
-  if (c.basePrice >= c.maxPrice) return c.lastReset;
+  const baseAt = bidReachesBaseAt(c);
+  if (c.basePrice >= c.maxPrice) return baseAt;
   if (c.growthBpsPerDay <= 0 || c.basePrice <= 0n) return undefined;
   const gap = c.maxPrice - c.basePrice;
   const perDay = c.basePrice * BigInt(c.growthBpsPerDay);
   // seconds = gap * BPS * DAY / (base * growth), rounded up
-  return c.lastReset + Number((gap * BPS * BigInt(DAY) + perDay - 1n) / perDay);
+  return baseAt + Number((gap * BPS * BigInt(DAY) + perDay - 1n) / perDay);
 }
 
-/** The longest pause between fills the engine accepts: the time the curve needs to regrow one step. */
-export function maxFillCooldown(growthBpsPerDay: number, stepDownBps: number): number | undefined {
-  if (growthBpsPerDay <= 0) return undefined;
-  return Math.floor((stepDownBps * 10_000 * DAY) / ((10_000 - stepDownBps) * growthBpsPerDay));
-}
-
-export type Fill = { time: number; price: bigint };
-/** Something that ended a climb of the curve: a sale into the bid, or a restart when money arrived late. */
-export type BidEvent = { time: number; kind: "fill"; price: bigint } | { time: number; kind: "restart"; base?: bigint };
 export type Point = { t: number; p: number };
+/** What ended a climb: a sale into the bid, money that arrived when the budget could not cover it, or new terms. */
+export type ClimbEnd = { time: number; kind: "fill"; price: bigint } | { time: number; kind: "money" | "terms" };
+/** A climb that is over: the terms it ran under, and what ended it. */
+export type Climb = { terms: BidConfig; end: ClimbEnd };
 
-/** One climb of the curve: from `from` at `base`, rising to `to`, where it ended or is now. */
+/** One climb as it is drawn, from its start to where it ended or is now. */
 export type BidSegment = {
   from: number;
   to: number;
-  base: number;
-  /** The curve's value at `to`. */
-  end: number;
-  /** Time at which the climb hit the cap inside this segment, if it did. */
-  cappedAt?: number;
-  /** A sale ended the climb, at this price: the curve's value, or less if the budget held less. */
-  fill?: Fill;
-  /** The climb was discarded because money reached a budget that could not cover it. */
-  restarted?: boolean;
+  /** Every corner of the climb: its start, each doubling, the base, the cap, its end. */
+  points: Point[];
+  /** Set for climbs that are over. */
+  ended?: ClimbEnd;
 };
 
+function climb(c: BidConfig, to: number, ended?: ClimbEnd): BidSegment {
+  const baseAt = bidReachesBaseAt(c);
+  const corners = [c.lastReset];
+  for (let t = c.lastReset + ENGINE.DOUBLING_TIME; t < baseAt; t += ENGINE.DOUBLING_TIME) corners.push(t);
+  corners.push(baseAt);
+  const capAt = bidReachesCapAt(c);
+  if (capAt !== undefined) corners.push(capAt);
+  const times = [...new Set(corners.filter((t) => t < to)), to];
+  return { from: c.lastReset, to, points: times.map((t) => ({ t, p: toEth(bidAt(c, t)) })), ended };
+}
+
 /**
- * The curve's saw-tooth so far. `first` is where the first climb on record began; without it (a live
- * chain keeps no history the app reads) only the climb that is running now is drawn. Each climb ends
- * in a sale (the next base is one step below the higher of the sale price and the old base less
- * three steps) or in a restart (clock back to zero; the base stays, or rises to what the budget held).
+ * The bid's climbs so far. `past` is what the demo keeps; on a live chain the app reads no history, so
+ * only the climb that is running now is drawn.
  */
-export function bidSegments(config: BidConfig, events: readonly BidEvent[], first: { time: number; base: bigint } | undefined, now: number): BidSegment[] {
-  const growth = config.growthBpsPerDay / 10_000;
-  const step = config.stepDownBps / 10_000;
-  const cap = toEth(config.maxPrice);
-  const segments: BidSegment[] = [];
-  if (first) {
-    const sorted = [...events].filter((e) => e.time <= config.lastReset && e.time >= first.time).sort((a, b) => a.time - b.time);
-    let from = first.time;
-    let base = toEth(first.base);
-    for (const event of sorted) {
-      const end = Math.min(cap, base * (1 + (growth * (event.time - from)) / DAY));
-      const segment: BidSegment = { from, to: event.time, base, end, cappedAt: capTime(from, base, growth, cap, event.time) };
-      if (event.kind === "fill") {
-        segment.fill = { time: event.time, price: event.price };
-        base = Math.max(toEth(event.price), 3 * step >= 1 ? 0 : base * (1 - 3 * step)) * (1 - step);
-      } else {
-        segment.restarted = true;
-        // a restart keeps the base, or lifts it to what the budget held: money arriving never lowers the bid
-        if (event.base !== undefined) base = toEth(event.base);
-      }
-      segments.push(segment);
-      from = event.time;
-    }
-  }
-  const base = toEth(config.basePrice);
-  const to = Math.max(now, config.lastReset);
-  const end = Math.min(cap, base * (1 + (growth * (to - config.lastReset)) / DAY));
-  segments.push({ from: config.lastReset, to, base, end, cappedAt: capTime(config.lastReset, base, growth, cap, to) });
-  return segments;
+export function bidSegments(current: BidConfig, past: readonly Climb[], now: number): BidSegment[] {
+  return [...past.map((c) => climb(c.terms, c.end.time, c.end)), climb(current, Math.max(now, current.lastReset))];
 }
 
-function capTime(from: number, base: number, growth: number, cap: number, to: number): number | undefined {
-  if (base >= cap) return from;
-  if (growth <= 0 || base <= 0) return undefined;
-  const at = from + ((cap / base - 1) / growth) * DAY;
-  return at < to ? at : undefined;
-}
+/** The climbs as one line: each one's corners, and the vertical step to the next. */
+export const bidPolyline = (segments: readonly BidSegment[]): Point[] => segments.flatMap((s) => s.points);
 
-/** The segments as one polyline: climbs, flat stretches at the cap and the vertical drop after each. */
-export function bidPolyline(segments: readonly BidSegment[]): Point[] {
-  const points: Point[] = [];
-  for (const s of segments) {
-    points.push({ t: s.from, p: s.base });
-    if (s.cappedAt !== undefined && s.cappedAt > s.from) points.push({ t: s.cappedAt, p: s.end });
-    points.push({ t: s.to, p: s.end });
-  }
-  return points;
+/** Where the climb goes from `now` until `to` if nobody sells into it: its corners, for the dashed line. */
+export function bidAhead(c: BidConfig, now: number, to: number): Point[] {
+  return climb(c, to).points.filter((pt) => pt.t > now).reduce<Point[]>((line, pt) => [...line, pt], [{ t: now, p: toEth(bidAt(c, now)) }]);
 }
 
 /** How many fills at the current bid the budget covers. */
@@ -166,6 +193,7 @@ export const VAULT = {
   RELEASE_PERIOD: 7 * DAY,
   RELEASE_CAP_BPS: 500,
   PLAYERS_LOCK: 30 * DAY,
+  AUCTION_NOTICE: DAY,
 } as const;
 
 /** `Vault._ramp`: linear from `atStart` at `MIN_LOCK` to `atEnd` at `FULL_AGE`, flat outside. */
@@ -217,8 +245,9 @@ export function priceLock(purchasePrice: bigint, floor: bigint | undefined, requ
 export type AuctionShape = { startPrice: bigint; endPrice: bigint; startTime: number };
 
 /**
- * `Vault.auctionPrice`: the price halves every `halfLife`, falls linearly within each period and
- * holds at the reserve.
+ * `Vault.auctionPrice`: from `startTime`, a day after the auction was started, the price halves every
+ * `halfLife`, falls linearly within each period and holds at the reserve. Before that it stands at the
+ * opening price and nobody can buy.
  */
 export function auctionPriceAt(a: AuctionShape, now: number, halfLife = DAY): bigint {
   const elapsed = Math.max(0, Math.floor(now - a.startTime));

@@ -1,13 +1,15 @@
 {
   "name": "floorguard-paper",
   "private": true,
-  "description": "Builds the designed PDF and Word versions of the FloorGuard v1 design paper",
+  "description": "Builds the FloorGuard design paper: the Markdown in docs/, a designed PDF and a Word file",
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "markdown": "node src/build-markdown.mjs",
     "pdf": "node src/build-pdf.mjs",
     "docx": "node src/build-assets.mjs && node src/build-docx.mjs",
-    "build": "npm run pdf && npm run docx"
+    "build": "npm run markdown && npm run pdf && npm run docx",
+    "check": "node src/build-markdown.mjs --check"
   },
   "dependencies": {
     "docx": "^9.11.0"

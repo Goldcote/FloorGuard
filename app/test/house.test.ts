@@ -151,7 +151,7 @@ describe("house share maths (mirrors Games.sol)", () => {
 describe("the house in the demo simulator", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetDemo();
+    resetDemo({ outsideSales: false });
   });
   const write = async (call: Parameters<typeof demoWrite>[0]) => {
     const outcome = demoWrite(call).then(

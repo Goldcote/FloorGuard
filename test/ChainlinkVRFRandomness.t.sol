@@ -58,8 +58,8 @@ contract ChainlinkVRFRandomnessTest is Base {
         assertEq(confirmations, 3);
         assertEq(gasLimit, 600_000);
         assertEq(numWords, 1);
-        // VRFV2PlusClient._argsToBytes(ExtraArgsV1({nativePayment: false}))
-        assertEq(extraArgs, abi.encodeWithSelector(bytes4(keccak256("VRF ExtraArgsV1")), false));
+        // VRFV2PlusClient._argsToBytes(ExtraArgsV1({nativePayment: true})): paid in ETH, not in LINK
+        assertEq(extraArgs, abi.encodeWithSelector(bytes4(keccak256("VRF ExtraArgsV1")), true));
     }
 
     function test_fulfil_settlesTheBetWithinTheCallbackGasLimit() public {
@@ -84,10 +84,10 @@ contract ChainlinkVRFRandomnessTest is Base {
     function test_setConfig_ownerOnlyAndUsedByTheNextRequest() public {
         vm.prank(alice);
         vm.expectRevert();
-        adapter.setConfig(KEY_HASH, 7, 10, 450_000, true);
+        adapter.setConfig(KEY_HASH, 7, 10, 450_000, false);
 
         vm.prank(gov);
-        adapter.setConfig(KEY_HASH, 7, 10, 450_000, true);
+        adapter.setConfig(KEY_HASH, 7, 10, 450_000, false);
         vm.prank(alice);
         games.play{value: 1 ether}(address(nft), 5_000);
         (, uint256 subId, uint16 confirmations, uint32 gasLimit,, bytes memory extraArgs) =
@@ -95,6 +95,6 @@ contract ChainlinkVRFRandomnessTest is Base {
         assertEq(subId, 7);
         assertEq(confirmations, 10);
         assertEq(gasLimit, 450_000);
-        assertEq(extraArgs, abi.encodeWithSelector(bytes4(keccak256("VRF ExtraArgsV1")), true));
+        assertEq(extraArgs, abi.encodeWithSelector(bytes4(keccak256("VRF ExtraArgsV1")), false));
     }
 }

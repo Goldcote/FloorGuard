@@ -21,13 +21,13 @@ import {
 } from "../fx";
 import { useChainTime, useMoney, useProtocol } from "../hooks";
 import { spinCall } from "../lib/calls";
-import { bps, duration, eth } from "../lib/format";
+import { betNumber, bps, duration, eth } from "../lib/format";
 import { parseEth } from "../lib/parse";
 import { maxSlotsWager, recomputeBet, SLOT_SYMBOLS, SLOTS_PAY_TABLE, slotsMultiplier, type GameBet, type SlotSymbol } from "../lib/reads";
 import { sound } from "../lib/sound";
 import { useTx, single } from "../tx";
 import { ActionButton, Card, QueryView } from "../ui";
-import { BetList, betPhase, edgeSplit, GAMES_NOTICE, HouseStats, OwedRow, PlayNotices, SessionNet, useGames, usePlacing, WagerControl, wagerBlocked } from "./gamesShared";
+import { BetList, betPhase, edgeSplit, GAMES_NOTICE, HouseStats, OwedRow, PlayNotices, SessionNet, useGames, usePlacing, useWager, WagerControl, wagerBlocked } from "./gamesShared";
 
 /** What the pay table shows next to each prize. */
 const TIER_LINE: Record<number, readonly [SlotSymbol, SlotSymbol, SlotSymbol]> = {
@@ -284,9 +284,9 @@ export function Machine({ bet, placing = false, refused = false, particles: shar
           : !bet
             ? "Set a wager and spin."
             : phase === "pending"
-              ? `Spin #${bet.requestId}: waiting for its random roll…`
+              ? `Spin #${betNumber(bet.requestId)}: waiting for its random roll…`
               : bet.status === "refunded"
-                ? `Spin #${bet.requestId} was refunded: the wager came back.`
+                ? `Spin #${betNumber(bet.requestId)} was refunded: the wager came back.`
                 : revealing
                   ? " "
                   : tone === "loss"
@@ -372,8 +372,8 @@ export function Slots({ collection }: { collection: Address }) {
   const { deployment: d, demo, chainId } = useProtocol();
   const now = useChainTime();
   const { run } = useTx();
-  const [wagerText, setWagerText] = useState("0.01");
   const { games, bets } = useGames(collection);
+  const [wagerText, setWagerText] = useWager(games.data, maxSlotsWager);
   const particles = useParticles();
   const [preview, setPreview] = useState<GameBet>();
   const wager = parseEth(wagerText);

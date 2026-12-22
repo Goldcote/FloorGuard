@@ -1,91 +1,104 @@
-# Deploying to a testnet
+# On a test network
 
-These steps deploy FloorGuard to Base Sepolia. The deployment has been simulated
-against Base Sepolia (about 30 million gas for all contracts, four randomness
-adapters and a timelock, before the Vault gained a fifth adapter for its daily
-unlock draw) but has not been
-broadcast: no testnet deployment exists yet.
+One command puts the whole protocol on Base Sepolia, a public network where ETH is worth nothing, with a
+free test collection, a funded floor bid, a pledge and one of everything else that is optional. Ethereum
+Sepolia works too, but Chainlink wants about 0.5 test ETH held there where Base Sepolia needs 0.04.
 
-The Chainlink values below were read from Chainlink's
-[supported networks page](https://docs.chain.link/vrf/v2-5/supported-networks).
-Check them against that page before use; they change.
+> No test network deployment exists yet. This has been rehearsed from start to finish on a copy of Base
+> Sepolia, with the network's own Chainlink, WETH and Morpho contracts, and the app was used against that copy.
 
-| | Base Sepolia | Ethereum Sepolia |
-|---|---|---|
-| Chain id | 84532 | 11155111 |
-| VRF v2.5 coordinator | `0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE` | `0x9DdfaCa8183c41ad55329BdeeD9F6A8d53168B1B` |
-| Key hash | `0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71` | `0x787d74caea10b2b357790d5b5247c2f63d1d91572a9846f780606e4d953677ae` |
+The way to Ethereum itself is [LAUNCH.md](LAUNCH.md).
 
-## 1. A deployer account
+## Before
 
-Create or import an account into Foundry's encrypted keystore. Never put a
-private key in `.env` or on the command line.
+- [Foundry](https://getfoundry.sh) and `jq`.
+- An account in Foundry's encrypted keystore, used for nothing else. Never put a private key in `.env` or on
+  the command line.
 
-```bash
-cast wallet import floorguard-deployer --interactive
-```
+  ```bash
+  cast wallet import floorguard-testnet --interactive
+  ```
 
-Fund it with Base Sepolia ETH from a faucet. Well under 0.01 ETH is enough.
+- About 0.09 test ETH in it: 0.042 stays in the Chainlink subscription, just under 0.04 goes into the test
+  collection and the games, the rest is for gas. Base keeps a
+  [list of faucets](https://docs.base.org/base-chain/network-information/network-faucets). The script works out
+  the exact amount and sends nothing if the account has less.
 
-## 2. A VRF subscription
-
-Create a subscription at [vrf.chain.link](https://vrf.chain.link) on Base
-Sepolia, fund it, and note its id. You will add five consumers to it after
-deploying.
-
-## 3. Configure
-
-Copy `.env.example` to `.env` and set:
-
-```
-BASE_SEPOLIA_RPC_URL=https://sepolia.base.org
-VRF_COORDINATOR=0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE
-VRF_KEY_HASH=0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71
-VRF_SUB_ID=<your subscription id>
-OWNER=<your multisig, or leave empty to keep the deployer as owner>
-TIMELOCK_DELAY=<optional: seconds owner actions wait in a public timelock>
-```
-
-## 4. Deploy
-
-Simulate first:
+## Rehearse
 
 ```bash
-forge script script/Deploy.s.sol --rpc-url base_sepolia --account floorguard-deployer
+script/deploy-testnet.sh rehearse https://sepolia.base.org
 ```
 
-Then broadcast:
+This does everything on a copy of the network on your own computer. It needs no key and no test ETH. With
+`KEEP=1` in front the copy keeps running afterwards, so that you can try the app against it.
+
+## Deploy
 
 ```bash
-forge script script/Deploy.s.sol --rpc-url base_sepolia --account floorguard-deployer --broadcast
+script/deploy-testnet.sh https://sepolia.base.org --account floorguard-testnet
 ```
 
-Addresses are written to `deployments/84532.json`. Commit that file.
+It opens and funds a Chainlink VRF subscription, deploys, lets every contract that draws use the subscription,
+sets up the test collection and checks the result against this repository's code. The addresses end up in
+`deployments/84532.json`. Commit that file.
 
-## 5. After deploying
+Settings, all optional: `PROFILE=core` for exactly what a launch on Ethereum would contain, `OWNER`, `GUARDIAN`
+and `TIMELOCK_DELAY` as described in [script/Deploy.s.sol](../script/Deploy.s.sol), and `VRF_SUB_ID` for a
+subscription the account already owns. Without `OWNER` the deploying key owns everything, which is fine for test
+money and nowhere else.
 
-1. Add the `randomness`, `gamesRandomness`, `vaultRandomness`,
-   `ticketRaffleRandomness` and `lotteryRandomness` addresses from the
-   deployment file as consumers of the VRF subscription. Raffles and games
-   cannot settle, and no holding can unlock on its own, until this is done. The
-   Vault's adapter makes one request a day.
-2. Onboard a collection while the deployer still owns the contracts (see
-   `script/AddCollection.s.sol` for all options). After the handover the same
-   calls have to come from the new owner.
+## The app
 
-   ```bash
-   COLLECTION=<address> BID_BASE=<wei> BID_MAX=<wei> MIN_AUCTION_RESERVE=<wei> forge script script/AddCollection.s.sol --rpc-url base_sepolia --account floorguard-deployer --broadcast
-   ```
+```bash
+npm run sync --prefix app
+npm run site --prefix app -- https://<where it will be>/
+```
 
-3. For prediction markets, give a price reporter the right to push floors with
-   `PushFloorOracle.setReporter`; no market can be created without a price.
-4. Hand over ownership. Until this is done the deployer account owns every
-   contract. If `OWNER` was set, that account finishes the handover with
-   `script/AcceptOwnership.s.sol`. With a timelock, run it once with
-   `STEP=schedule` and again after the delay with `STEP=execute`. A multisig
-   submits the same calls itself. The randomness adapters are owned by the final
-   owner from the start, so check `OWNER` for typos before deploying.
-5. Fund the games bankroll with `Games.deposit(minShares)` if games are enabled.
-   The account that deposits owns the shares and they cannot be transferred, so
-   deposit from the account that should own the house, not the deployer.
-6. In `app/`, run `npm run sync` so the app picks up the new addresses.
+The first line gives the app the new addresses. The second builds it for its address, with the security headers it
+has to be served with ([app/README.md](../app/README.md#deploying)). From then on the app opens on Base Sepolia by
+itself and its front page says that the contracts run there.
+
+## What is there
+
+| | |
+|---|---|
+| Test collection | Anyone can mint ten free tiles, from the floor bid page. |
+| Floor bid | 0.01 test ETH to spend. It opens at 0.0001, reaches its base of 0.0009 after about 19 hours, then climbs by half of that a day up to 0.0015. Every sale lowers it by 15%. |
+| Pledge | The collection's royalties go to a pledge that passes all of them to the floor. |
+| Marketplace | Two open offers: any three tiles at 0.001 each, and 0.002 for number 7. |
+| Games | A house bankroll of 0.02. That allows dice bets of up to about 0.0002. |
+| Ticket raffle | Tile number 10, at 0.00005 a ticket, for three days. |
+| Lottery | A week at a time, 0.00001 a ticket. |
+| Licences | Three tiers for tiles that are in the vault. |
+| Prediction markets | Closed. They need somebody who reports prices (`PushFloorOracle.setReporter`). |
+
+Nobody pays royalties on a test network. To see a pledge work, send it some test ETH and press "Split it now".
+
+The vault wants something done every day: a floor sample, a draw, an answer. Anyone can press those buttons in the
+app, or let the [keeper](../keeper/README.md) do it.
+
+## Check it
+
+Anyone can compare a deployment with this repository. At the commit that was deployed:
+
+```bash
+forge script script/CheckDeployment.s.sol --rpc-url https://sepolia.base.org
+```
+
+It proves that every contract was built by this repository's code, names whatever was done with it besides that,
+and prints who holds which key and whether Chainlink will answer. If the endpoint refuses to return events over
+many blocks, set `LOG_RANGE` to what it allows.
+
+## What to try, and what to look for
+
+1. Mint three tiles and sell one into the bid. Does the page say what you will get, and is that what you got?
+2. Come back a day later. Has the bid climbed as the page said it would?
+3. Create a pledge, send it test ETH, split it.
+4. Place a bet and wait for Chainlink. Then press Verify. Does the arithmetic convince you?
+5. Try to cheat: get more out of the bid than the page says, make it jump, take somebody else's turn. If anything
+   works that should not, [SECURITY.md](../SECURITY.md) says how to report it.
+
+What the rehearsal could not show, and a public test network can: real wallet extensions, Chainlink's real answers and
+how long they take, verified source code on a block explorer, and what happens when people who have never seen
+this use it. Reports of any kind are welcome as [issues](https://github.com/Goldcote/FloorGuard/issues).

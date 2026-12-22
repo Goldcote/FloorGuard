@@ -1,9 +1,9 @@
 // Shared by the tests that run against a local anvil chain (anvil.test.ts, parity.anvil.test.ts):
 // the client, the deployment, and the way src/tx.tsx sends a transaction.
-import { createTestClient, http, publicActions, walletActions, type Abi, type Address, type TransactionReceipt } from "viem";
+import { createTestClient, encodeAbiParameters, http, keccak256, publicActions, walletActions, type Abi, type Address, type Hex, type TransactionReceipt } from "viem";
 import { anvil } from "viem/chains";
 import { expect } from "vitest";
-import { errorsAbi } from "../src/generated/abis";
+import { buybackEngineAbi, errorsAbi } from "../src/generated/abis";
 import { deployments } from "../src/deployments";
 import type { Call } from "../src/lib/calls";
 import { decodeError, type DecodedError } from "../src/lib/errors";
@@ -77,6 +77,35 @@ export async function warpTo(timestamp: number) {
 
 export async function timeOf(receipt: TransactionReceipt): Promise<number> {
   return Number((await client.getBlock({ blockNumber: receipt.blockNumber })).timestamp);
+}
+
+/** Storage slot of `mapping(address => ...)` number `slot` of a contract, for `collection`. */
+const slotFor = (collection: Address, slot: bigint): bigint =>
+  BigInt(keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [collection, slot])));
+const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}`;
+
+/**
+ * Put a collection's bid at a base, as if it had climbed there. On the chain nothing but time raises a
+ * bid, and 1 ETH takes more than three days; the raffles and markets of the same chain could not wait
+ * for that. So the terms are set the ordinary way, and then where the climb began is written to the
+ * engine's storage. Returns when it did.
+ */
+export async function bidAtBase(owner: Address, engine: Address, collection: Address, base: bigint, max: bigint, growth: number, stepDown: number): Promise<number> {
+  const receipt = await send(owner, raw(engine, buybackEngineAbi, "configureBid", [collection, base, max, growth, stepDown, true]));
+  const BIDS = 4n;
+  // the second word of a `Bid`: `fromPrice` in its low 128 bits, then `lastReset` and the settings
+  const index = word(slotFor(collection, BIDS) + 1n);
+  const settings = BigInt((await client.getStorageAt({ address: engine, slot: index }))!) >> 128n;
+  await client.setStorageAt({ address: engine, index, value: word((settings << 128n) | base) });
+  const from = await client.readContract({ address: engine, abi: buybackEngineAbi, functionName: "curvePrice", args: [collection] });
+  if (from !== base) throw new Error("BuybackEngine's storage has moved: bidAtBase writes the wrong slot");
+  return timeOf(receipt);
+}
+
+/** Start a new release week for a collection without moving the clock the other tests rely on. */
+export async function newReleaseWeek(vault: Address, collection: Address) {
+  const RELEASE_WINDOWS = 20n;
+  await client.setStorageAt({ address: vault, index: word(slotFor(collection, RELEASE_WINDOWS)), value: word(0n) });
 }
 
 /** ETH an account gained over a transaction it sent itself, the gas it paid added back. */

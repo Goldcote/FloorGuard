@@ -1,19 +1,19 @@
 // Pieces shared by the Dice and Slots stages, which both play against the same house bankroll:
 // the bets query, the result clock (pending -> reveal -> outcome), the wager control, the session
 // total and the history.
+import { firstBlock } from "../deployments";
 import { LOCAL_CHAIN_ID, LOCAL_ENABLED } from "../local";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Address } from "viem";
+import { formatEther, type Address } from "viem";
 import { AmountCount, DICE_REVEAL_MS, observeReveal, SLOTS_REVEAL_MS, useRevealClock, type RevealPhase } from "../fx";
 import { useChainTime, useMoney, useProtocol, useRead } from "../hooks";
 import { mockFulfillCall, refundBetCall, withdrawGamesCall } from "../lib/calls";
-import { bps, dateTime, duration, eth } from "../lib/format";
+import { betNumber, bps, dateTime, duration, eth } from "../lib/format";
 import { parseEth, randomWord } from "../lib/parse";
-import { gameLimits, readGames, readUserBets, slotsMultiplier, type GameBet, type GamesState } from "../lib/reads";
+import { gameLimits, readGames, readUserBets, slotsMultiplier, startingWager, type GameBet, type GamesState } from "../lib/reads";
 import { sound } from "../lib/sound";
 import { useTx, single } from "../tx";
 import { ActionButton, Addr, Badge, Card, Empty, Notice, QueryView, Stat } from "../ui";
-import { LOGS_FROM_BLOCK } from "../wagmi";
 import { RandomnessNotice, VerifyButton } from "./Verify";
 
 export const GAMES_NOTICE =
@@ -49,7 +49,7 @@ export function useGames(collection: Address) {
   const refundTimeout = games.data?.refundTimeout;
   const bets = useRead(
     ["gameBets", user, refundTimeout],
-    (c, d) => readUserBets(c, d, user!, refundTimeout!, LOGS_FROM_BLOCK),
+    (c, d) => readUserBets(c, d, user!, refundTimeout!, firstBlock(d)),
     !!user && refundTimeout !== undefined,
   );
   useRevealClock();
@@ -92,6 +92,16 @@ export function usePlacing(latest: GameBet | undefined): { placing: boolean; ref
 
 // ---------------------------------------------------------------- wager
 
+/** The text of the wager field. Until something is typed it holds a wager this house can take. */
+export function useWager(games: GamesState | undefined, maxOf: (g: GamesState) => bigint | undefined): [string, (text: string) => void] {
+  const { chainId } = useProtocol();
+  const [typed, setTyped] = useState<{ chainId: number; text: string }>();
+  const start = useRef<{ chainId: number; text: string }>();
+  // chosen once per network, when its limits are known: it must not move with every bet of others
+  if (games && start.current?.chainId !== chainId) start.current = { chainId, text: formatEther(startingWager(games.minBet, maxOf(games))) };
+  const text = typed?.chainId === chainId ? typed.text : (start.current?.text ?? "0.01");
+  return [text, (next) => setTyped({ chainId, text: next })];
+}
 /**
  * The wager: a field and four touch-sized chips (minimum, half, double, maximum). `max` is what the
  * house accepts right now for this game.
@@ -290,9 +300,9 @@ function RecentPips({ list }: { list: GameBet[] }) {
         const tone = payout > bet.wager ? "up" : payout > 0n ? "even" : "down";
         const text = money(payout > bet.wager ? `paid ${eth(payout)} ETH on ${eth(bet.wager)}` : payout > 0n ? `stake back: ${eth(payout)} of ${eth(bet.wager)} ETH` : `lost ${eth(bet.wager)} ETH`);
         return (
-          <li key={bet.requestId.toString()} className={`pip pip-${tone}`} title={`#${bet.requestId}: roll ${bet.roll}, ${text}`}>
+          <li key={bet.requestId.toString()} className={`pip pip-${tone}`} title={`#${betNumber(bet.requestId)}: roll ${bet.roll}, ${text}`}>
             <span className="fx-sr">
-              #{bet.requestId.toString()}: {text}
+              #{betNumber(bet.requestId)}: {text}
             </span>
           </li>
         );
@@ -309,13 +319,13 @@ export function BetList({ bets, kind, title }: { bets: ReturnType<typeof useGame
   const isLocal = chainId === LOCAL_CHAIN_ID;
 
   const refund = (bet: GameBet) =>
-    void run(`Refund bet #${bet.requestId}`, single("Refund", refundBetCall(d!, bet.requestId)), [
+    void run(`Refund bet #${betNumber(bet.requestId)}`, single("Refund", refundBetCall(d!, bet.requestId)), [
       `The ${eth(bet.wager)} ETH wager returns to the account that placed the bet.`,
       "No fee is taken on a refunded bet.",
     ]);
   const settleLocally = (bet: GameBet) =>
     void run(
-      `Settle bet #${bet.requestId} with mock randomness`,
+      `Settle bet #${betNumber(bet.requestId)} with mock randomness`,
       single("Mock fulfil", mockFulfillCall(d!.gamesRandomness, bet.requestId, randomWord())),
       [
         "Local chain only: answers the bet's randomness request through the mock provider.",
@@ -356,7 +366,7 @@ export function BetList({ bets, kind, title }: { bets: ReturnType<typeof useGame
                         const revealing = betPhase(chainId, bet) === "revealing";
                         return (
                           <tr key={bet.requestId.toString()} className={net && !revealing ? "row-up" : undefined}>
-                            <td>{bet.requestId.toString()}</td>
+                            <td title={bet.requestId.toString()}>{betNumber(bet.requestId)}</td>
                             <td><Addr address={bet.collection} /></td>
                             <td>{eth(bet.wager)} ETH</td>
                             {kind === "dice" && <td>{bps(bet.chanceBps)}</td>}

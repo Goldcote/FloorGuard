@@ -314,9 +314,11 @@ contract Review8MiscTest is Base {
         vm.prank(gov);
         engine.configureBid(C, 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(C);
+        _climbToBase(C);
         _mintApproved(alice, tokenId, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(C, tokenId, 0);
+        if (vault.releaseAllowance(C) == 0) skip(7 days); // one unlock a week
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
         raffleId = vault.sendToRaffle(vaultId);

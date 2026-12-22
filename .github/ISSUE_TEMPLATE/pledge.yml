@@ -1,0 +1,50 @@
+name: Put a collection forward
+description: You run or hold a collection and would like its royalties to buy its floor
+title: "Pledge: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nothing here binds you, and nothing is live yet: FloorGuard waits for an independent audit before it opens on Ethereum. What you write helps decide which collections come first and what gets built next.
+
+        This page is public. Please leave out private contact details, and never post a key or a recovery phrase.
+  - type: input
+    id: collection
+    attributes:
+      label: Collection
+      description: Its name, or a link to it.
+    validations:
+      required: true
+  - type: input
+    id: contract
+    attributes:
+      label: NFT contract
+      description: The address on Ethereum. With it we can try the real contract on a copy of the chain.
+      placeholder: "0x..."
+  - type: dropdown
+    id: role
+    attributes:
+      label: You are
+      options:
+        - On the team, and I can change the royalty address
+        - On the team
+        - A holder
+        - Planning a new collection
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: share
+    attributes:
+      label: How much of the royalties could go to the floor?
+      options: ["Not sure yet", "Up to 25%", "25% to 50%", "50% to 75%", "More than 75%"]
+  - type: textarea
+    id: needs
+    attributes:
+      label: What would have to be true for you to do it?
+      description: An audit, a feature, a number, a yes from your community. The more direct, the better.
+  - type: input
+    id: reach
+    attributes:
+      label: A public place to reach you
+      description: An X or Farcaster name, for example. Optional.

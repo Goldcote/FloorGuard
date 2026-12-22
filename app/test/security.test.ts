@@ -5,7 +5,7 @@ import { BaseError, ContractFunctionRevertedError, createPublicClient, custom, e
 import { DEMO_DEPLOYMENT } from "../src/demo/sim";
 import { gamesAbi, marketplaceAbi } from "../src/generated/abis";
 import { deployments as publicDeployments } from "../src/generated/addresses";
-import { approveCall, buyCall, depositHouseCall, sellCall } from "../src/lib/calls";
+import { approveCall, buyCall, depositHouseCall, flushPledgeCall, mintTestTilesCall, sellCall } from "../src/lib/calls";
 import { decodeError, untrusted, UNTRUSTED_PREFIX } from "../src/lib/errors";
 import { playMoney } from "../src/lib/format";
 import { framingAllowed } from "../src/lib/frame";
@@ -103,6 +103,11 @@ describe("what a review shows about each transaction (M2)", () => {
     // the vault purchase sends exactly the reviewed maximum, never a wei more (H1)
     expect(summariseCall(buyCall(d, 1n, parseEther("2")), d)).toMatchObject({ contractName: "Vault", functionName: "buy", value: "2 ETH" });
     expect(buyCall(d, 1n, 123n).value).toBe(123n);
+    // contracts with an address of their own that is in no deployment file
+    const pledge = "0x00000000000000000000000000000000000b1ed6" as Address;
+    expect(summariseCall(flushPledgeCall(pledge), d)).toEqual({ contractName: "Pledge", contract: pledge, functionName: "flush", value: "0 ETH" });
+    expect(summariseCall(mintTestTilesCall(d.demoCollection!, 3), d).contractName).toBe("Test collection");
+    expect(summariseCall(mintTestTilesCall(collection, 3), d).contractName).toBeUndefined();
   });
 
   it("names the approved spender of an approval, and says when it is not one of the protocol's contracts", () => {
@@ -261,7 +266,7 @@ describe("event logs are read in bounded windows and remembered (M3)", () => {
     expect(asked).toHaveLength(40);
     expect(asked[0][0]).toBe(1_000_000 - 40 * 9_000 + 1);
     expect(logs.map((log) => log.args.requestId)).toEqual([999_999n]);
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/VITE_LOGS_FROM_BLOCK/));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/VITE_LOGS_WINDOW/));
     warn.mockRestore();
   });
 

@@ -5,11 +5,17 @@ the mechanism, not of the code: it asks what happens, and who gains at whose
 expense, when everybody follows the contracts as written. It is not a
 professional audit and not legal advice.
 
+> **The floor bid described in sections 1 and 8 no longer exists.** It was
+> rebuilt in December 2026 because hostile reviews could still empty a budget
+> with it. How the bid that replaced it behaves is in
+> [section 12](#12-december-2026-the-bid-that-never-jumps), with numbers from the
+> real contracts. The rest of the text is kept as it was written.
+
 How to reproduce the numbers:
 
 ```bash
-forge test --match-path 'test/econ/*' -vv     # 17 tests against the real contracts
-python3 test/econ/sim_buyback.py              # rising bid, Monte Carlo
+forge test --match-path test/Review8BuybackSim.t.sol -vv   # section 12, the real contracts
+python3 test/econ/sim_buyback.py              # section 1, the bid of October 2026
 python3 test/econ/sim_flywheel.py             # fees in, support out
 python3 test/econ/sim_games.py                # bankroll risk, randomness cost
 python3 test/econ/sim_markets.py              # predictions, auctions, raffles
@@ -29,27 +35,27 @@ points is the points earned by one ETH of fees reaching a buyback budget
 
 ## Status of this review
 
-This review was written against commit `1400a8b`. The text below is unchanged
-and describes the code as it was then. Since then:
+This review was written against commit `1400a8b`. Except for sections 2.6 and 12,
+the text below is unchanged and describes the code as it was then. Since then:
 
 | Recommendation (section 10) | Status |
 |---|---|
-| 1. Bid limited by the budget | Done |
+| 1. Bid limited by the budget | Done, and still the rule |
 | 2. Credit each fee once | Done, in the Marketplace and the PredictionMarket |
 | 3. Wager cap | Done (`maxWagerBps`, 1% of the bankroll). `minBet` and `maxExposureBps` defaults unchanged: the operator sets them per chain |
 | 4. Prize cap against activated points | Partly: the owner can set `minPointsToDraw`; the 25% rule is guidance, not enforced |
 | 5. Dead band, shorter betting, fresh start price | Done (2%, a tenth of the duration, one hour) |
-| 6. Cooldown limit; doc wording | Done |
+| 6. Cooldown limit; doc wording | Done, then the cooldown itself was removed in December: a pause between sales lets one party shut the others out (section 12) |
 | 7. Timeouts that do not reward withholding | Not done; FAIRNESS.md now states the limitation |
 | 8. Bankroll keeps part of the edge | Done: `bankrollShareBps` is half by default |
-| 9. Guardian that can only lower or pause | Done |
-| 10. Curve rises only while funded | Done, through a Treasury notice to the engine |
+| 9. Guardian that can only lower or pause | Done. Since December its pause can only be lifted by the owner |
+| 10. Curve rises only while funded | Done, through a Treasury notice to the engine. Since December money that arrives does not raise the bid at all |
 | 12. Redeemable bankroll shares | Done: `deposit` and `redeem` on `Games`; the owner's withdrawal was removed |
 | 11, 13 | Not done |
 
 The Foundry tests that demonstrated findings 1 to 3 were removed when the fixes
-made them fail; the Python models in `test/econ/` are kept. None of the changes
-above has been through an independent review yet.
+made them fail; the Python models in `test/econ/` are kept. The changes were
+reviewed afterwards by other AI agents, see [AUDIT.md](AUDIT.md).
 
 ## Executive summary
 
@@ -961,3 +967,128 @@ measured inflow and `maxPrice` at 1.10 times the outside floor, reset weekly.
     raffles.
 12. **Forced-inclusion delays and sequencer policy** on the target rollup,
     against the one-day timeouts.
+
+## 12. December 2026: the bid that never jumps
+
+Hostile reviews in December (reviews 13 to 15 in [AUDIT.md](AUDIT.md)) asked one question
+of the bid: can somebody be paid more than the market for a token of the
+collection, by arranging the moment? With the bid of October the answer was yes,
+in several ways. All of them had one cause: **something other than time could
+raise the bid.** Opening it, reopening it, a deposit, a new base or a pause
+between sales each made it jump, and whoever could cause the jump could be the
+first to sell into it.
+
+The bid that replaced it has one rule: only time raises it, and nobody can dip it
+for a moment. The exact text is in [ARCHITECTURE.md](ARCHITECTURE.md). In short:
+
+- It opens at 0.0001 ETH and **doubles every six hours up to its base**, then
+  climbs a fixed share of the base a day, up to the cap.
+- It is never more than the budget. Money that arrives does not raise it: the
+  climb goes on from where the budget stood.
+- After a sale it goes on one step below the price paid. A cheap sale also takes
+  the base down, by half and one step at most.
+- Whoever lowers it below where it stands, or makes it drop less, starts it from
+  0.0001 ETH again.
+
+The pause between sales, the lowest bid as a share of the base, and the day's
+notice before a bid opened are gone. Each of them was a patch for a jump.
+
+### 12.1 What it pays
+
+**Result** (`test/Review8BuybackSim.t.sol`: the real contracts, hour by hour,
+sellers who take the floor the moment the bid reaches it; climb 10% a day, drop
+15%, cap 1.5 times the first floor unless stated):
+
+| Scenario | Tokens bought | Highest price paid | Money left at the end |
+|---|---|---|---|
+| 0.02 floors a day for a year | 7 | the floor | 4.1% |
+| 0.10 floors a day | 36 | the floor | 1.4% |
+| 0.50 floors a day | 181 | the floor | 0.8% |
+| 2.00 floors a day, more than these terms can spend | 204 | the floor | 72% |
+| 60 days without money, then 30 floors at once | 29 | the floor | 3% |
+| The floor halves in 30 days, then 10 floors at once | 9 | the floor | 10% |
+| The floor falls 70% in a year, 0.10 floors a day | 37 | the floor | 0.2% |
+| The floor triples in a year, cap left at 1.5 | 13 | the floor | 76% |
+| The floor triples in a year, cap at 4 | 35 | the floor | 4% |
+| The floor triples, the climb is 0.25% a day | 0 | | 100% |
+
+As long as sellers compete, it did not pay more than the floor in any scenario
+(0.01% at most, the climb of one step in time). That includes the case that
+cost the old bid 1.7 times the market: a floor that has fallen and money that
+arrives afterwards. **What goes wrong now is the opposite: money that is not
+spent**, because the cap is too low or the climb too slow.
+
+### 12.2 How much the terms can buy
+
+After a sale the bid is back at the same price after `s / ((1 − s) g)` days, with
+`g` the daily climb and `s` the drop. So it buys `f* = g (1 − s) / s` tokens a
+day at one price, however much money there is:
+
+| Climb a day | Drop | Tokens a week at one price |
+|---|---|---|
+| 10% | 15% | 4 |
+| 10% | 5% | 13 |
+| 25% | 10% | 16 |
+| 50% | 5% | 66 |
+
+A project should choose terms that can spend what it expects. Of the collections
+in [research/royalties](../research/royalties/README.md), half of Good Vibes Club's
+royalties would have paid for 3 NFTs a week, which the usual terms can spend; half
+of Blokyz' for 9, which they cannot. The app works this out where the terms are set.
+
+### 12.3 The cost of being faster
+
+A bid that climbs faster or drops less also gives more to somebody who waits. One
+patient party, selling at one and a half times the floor while everybody else is
+silent, made this many sales in ten days (review 15):
+
+| Climb a day / drop | Sales in ten days |
+|---|---|
+| 10% / 15% | 6 |
+| 10% / 5% | 20 |
+| 50% / 5% | 95 |
+| 50% / 1% | 480 |
+
+**Result**, for one holder who is the whole market and always waits, over a year
+with a cap at 1.5 times the floor: it was paid 1.00 times the floor on average
+when 0.02 floors a day arrived, 1.25 at 0.10 and 1.44 at 0.50. No curve prevents
+that. Only a second seller or the cap does, which is why the cap matters and why
+[SECURITY.md](../SECURITY.md) asks who holds a collection before money goes in.
+
+### 12.4 Holding it down
+
+The bid can be kept low by selling to it cheaply: at the usual terms about one
+token every other day, sold below the floor. The budget keeps those tokens, so
+the collection gains what the seller loses.
+
+### 12.5 Where the money comes from now
+
+Section 2 measured fees on FloorGuard's own marketplace: one token bought for
+every fifty traded there. A pledged royalty does not need anybody to trade
+there. With a 5% royalty and half of it pledged, one token is bought for every
+forty sold, on any marketplace that pays the royalty. Section 2's other results
+still hold: this is a small and steady extra buyer, recycling through auctions
+does not add tokens to the Vault, and in a falling market most holdings stay
+locked. What pledges change is whose trading counts.
+
+**Result** (`test/econ/sim_moving_lock.py`, the two tables of the core: no players'
+share, auctions as the only way out, 10,000 tokens, three years):
+
+| Sales a year that pay | Pledged part of the price | Bought with royalties | In the Vault at the end |
+|---|---|---|---|
+| 1,000 | 2.5% | 75 | 73 to 75 |
+| 1,000 | 5% | 150 | 147 to 149 |
+| 5,000 | 2.5% | 375 | 367 to 373 |
+| 5,000 | 5% | 750 | 735 to 747 |
+
+The ranges are a flat, a rising and a falling market. What an auction earns buys
+the next token, so the Vault ends with about as many as the royalties paid for.
+With 5,000 sales at 2.5%, the moving lock returned 7 to 17 tokens at most in one
+week, where the old lock of 180 days would have returned 11 to 50.
+
+The model takes for granted that the Vault knows a floor. In a core deployment it
+learns it from the bid's own purchases and needs about three a month. The first
+row buys two: there the draw rests, and tokens leave only by the owner's hand.
+
+How much that is for real collections is no longer an assumption:
+[research/royalties](../research/royalties/README.md) counts 90 days of sales.

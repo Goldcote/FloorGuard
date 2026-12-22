@@ -1,8 +1,9 @@
 // What "provably fair" means here, as a walkthrough you operate, and the live status of the
 // conditions the claim depends on. The words follow docs/FAIRNESS.md.
+import { LIVE_ON } from "../chains";
 import { useProtocol, useRead } from "../hooks";
 import { bps, duration, eth } from "../lib/format";
-import { readFairnessStatus, readGames, SLOTS_PAY_TABLE, type FairnessStatus } from "../lib/reads";
+import { isPresent, readFairnessStatus, readGames, SLOTS_PAY_TABLE, type FairnessStatus } from "../lib/reads";
 import { Addr, Badge, Notice, PageHead, Panel, QueryView } from "../ui";
 import { FairnessWalk } from "../viz/FairnessWalk";
 
@@ -21,21 +22,25 @@ function conditions(s: FairnessStatus, demo: boolean): { title: string; verdict:
   return [
     {
       title: "The randomness provider is the Chainlink adapter",
-      verdict: demo || s.anyMock ? "no" : "unknown",
+      verdict: demo || s.anyMock ? "no" : s.anyUnknown ? "unknown" : "yes",
       text: demo
         ? "This is the demo: results come from a pseudo-random generator in your browser."
         : s.anyMock
           ? "At least one module uses the local mock, where whoever settles picks the number."
-          : "This app cannot identify the providers here. It can only recognise the local mock, and these are not it: check each address yourself.",
+          : s.anyUnknown
+            ? "At least one provider has other code than this project's adapter, or asks another coordinator than Chainlink's. Check the addresses below yourself."
+            : "Every module asks this project's adapter, and every adapter asks Chainlink's own coordinator on this network. The app has just compared their code.",
     },
     {
       title: "The owner is behind a timelock",
-      verdict: demo ? "no" : s.ownerIsContract ? "unknown" : "no",
+      verdict: demo || s.ownerKind === "key" || s.ownerDelay === 0 ? "no" : s.ownerKind === "contract" ? "unknown" : "yes",
       text: demo
         ? "The demo has no owner to trust or distrust; on a chain the owner can replace the randomness provider."
-        : s.ownerIsContract
-          ? "The owner of Games is a contract. It could be a timelock or a multisig; this app cannot tell which."
-          : "The owner of Games is a plain account. It can replace the randomness provider at any moment.",
+        : s.ownerKind === "timelock"
+          ? `Everything the owner does, replacing the randomness provider included, waits in public first: ${s.ownerDelay === 0 ? "for no time at all here" : `for ${duration(s.ownerDelay!)}`}.`
+          : s.ownerKind === "contract"
+            ? "The owner of the contracts is itself a contract, but not the timelock this project uses. It could be a multisig that acts at once."
+            : "The owner of the contracts is a single key. It can replace the randomness provider at any moment.",
     },
     { title: "The source is verified on the block explorer", verdict: demo ? "no" : "unknown", text: demo ? "Nothing is deployed in the demo." : "This app cannot check that. Match the deployed bytecode to the repository on the explorer." },
     { title: "The code has been professionally audited", verdict: "no", text: "It has not been. Fair randomness does not protect against a bug elsewhere." },
@@ -45,7 +50,7 @@ function conditions(s: FairnessStatus, demo: boolean): { title: string; verdict:
 export function Fairness() {
   const { demo, deployment } = useProtocol();
   const status = useRead(["fairness"], readFairnessStatus);
-  const games = useRead(["fairnessGames"], (c, d) => readGames(c, d, (deployment?.demoCollection ?? d.treasury) as `0x${string}`));
+  const games = useRead(["fairnessGames"], (c, d) => readGames(c, d, (deployment?.demoCollection ?? d.treasury) as `0x${string}`), !!deployment && isPresent(deployment.games));
   return (
     <>
       <PageHead eyebrow="Fairness" title="What can be checked, and what cannot">
@@ -54,7 +59,7 @@ export function Fairness() {
       </PageHead>
 
       <Panel title="Follow one result through">
-        <FairnessWalk edgeBps={status.data?.games.edgeBps} />
+        <FairnessWalk edgeBps={status.data?.games?.edgeBps} />
         <p className="muted small walk-foot">
           Every settled bet, spin, lottery round and ticket raffle in this app has a Verify button that does this sum from the events, next to what the
           contract paid. For a draw the contract emits the winning ticket, and <code>ownerOfTicket</code> returns who held it. Vault raffle draws emit
@@ -98,10 +103,13 @@ export function Fairness() {
                 <Notice>Demo: this is a simulation in your browser. Its results come from a pseudo-random generator, not from a chain. Play money, not fair play.</Notice>
               ) : s.anyMock ? (
                 <Notice>Local mock randomness: whoever settles picks the number. Not fair, for testing only.</Notice>
-              ) : (
-                <Notice>The randomness providers of this deployment are unknown to this app: it cannot tell the Chainlink adapter from any other contract. Check each address below yourself.</Notice>
-              )}
-              <p className="muted">The fairness claim holds only for a deployment where all four of these are true. None of them is true yet: nothing has been deployed to a public network.</p>
+              ) : s.anyUnknown ? (
+                <Notice>This app does not recognise every randomness provider of this deployment. Check each address below yourself.</Notice>
+              ) : null}
+              <p className="muted">
+                The fairness claim holds only for a deployment where all four of these are true.
+                {demo && (LIVE_ON ? ` In the demo none of them is: for the contracts on ${LIVE_ON}, switch to Live.` : " None of them is true yet: nothing has been deployed to a public network.")}
+              </p>
               <ol className="conditions">
                 {conditions(s, demo).map((c) => (
                   <li key={c.title} className={`condition is-${c.verdict}`}>
@@ -131,7 +139,15 @@ export function Fairness() {
                         <td>
                           <Addr address={source.provider} />
                         </td>
-                        <td>{source.isMock ? <Badge tone="bad">{demo ? "Simulated: not fair" : "Local mock: not fair"}</Badge> : <Badge tone="warn">Unknown: this app cannot identify it</Badge>}</td>
+                        <td>
+                          {source.kind === "chainlink" ? (
+                            <Badge tone="good">Chainlink VRF</Badge>
+                          ) : source.kind === "mock" ? (
+                            <Badge tone="bad">{demo ? "Simulated: not fair" : "Local mock: not fair"}</Badge>
+                          ) : (
+                            <Badge tone="warn">Not recognised</Badge>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -139,39 +155,51 @@ export function Fairness() {
               </div>
               <div className="figures">
                 <div className="figure">
-                  <div className="figure-label">Owner of Games</div>
+                  <div className="figure-label">Owner of the contracts</div>
                   <div className="figure-value">
-                    <Addr address={s.gamesOwner} />
+                    <Addr address={s.owner} />
                   </div>
                   <div className="figure-hint">
-                    {s.ownerIsContract ? "A contract. It could be a timelock or multisig; this app cannot tell which. The owner can replace the randomness provider." : "A plain account, not a timelock. The owner can replace the randomness provider at any moment."}
+                    {s.ownerKind === "timelock"
+                      ? `A timelock: every action waits ${duration(s.ownerDelay ?? 0)} in public. The owner can replace the randomness provider.`
+                      : s.ownerKind === "contract"
+                        ? "A contract, but not this project's timelock. The owner can replace the randomness provider."
+                        : "A single key, not a timelock. The owner can replace the randomness provider at any moment."}
                   </div>
                 </div>
-                <div className="figure">
-                  <div className="figure-label">Games edge</div>
-                  <div className="figure-value">{bps(s.games.edgeBps)}</div>
-                  <div className="figure-hint">
-                    Minimum bet {eth(s.games.minBet)} ETH; an unanswered bet is refundable after {duration(s.games.refundTimeout)}
+                {s.games && (
+                  <>
+                    <div className="figure">
+                      <div className="figure-label">Games edge</div>
+                      <div className="figure-value">{bps(s.games.edgeBps)}</div>
+                      <div className="figure-hint">
+                        Minimum bet {eth(s.games.minBet)} ETH; an unanswered bet is refundable after {duration(s.games.refundTimeout)}
+                      </div>
+                    </div>
+                    <div className="figure">
+                      <div className="figure-label">Games limits</div>
+                      <div className="figure-value">{bps(s.games.maxExposureBps)} per bet</div>
+                      <div className="figure-hint">
+                        Of the bankroll at risk on one bet; {bps(s.games.maxTotalExposureBps)} of house funds across all open bets
+                        {games.data ? `; one wager at most ${bps(games.data.maxWagerBps)} of the bankroll` : ""}
+                      </div>
+                    </div>
+                  </>
+                )}
+                {s.lottery && (
+                  <div className="figure">
+                    <div className="figure-label">Lottery fee</div>
+                    <div className="figure-value">{bps(s.lottery.feeBps)}</div>
+                    <div className="figure-hint">For new rounds; minimum pot {eth(s.lottery.minPot)} ETH</div>
                   </div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Games limits</div>
-                  <div className="figure-value">{bps(s.games.maxExposureBps)} per bet</div>
-                  <div className="figure-hint">
-                    Of the bankroll at risk on one bet; {bps(s.games.maxTotalExposureBps)} of house funds across all open bets
-                    {games.data ? `; one wager at most ${bps(games.data.maxWagerBps)} of the bankroll` : ""}
+                )}
+                {s.ticketRaffle && (
+                  <div className="figure">
+                    <div className="figure-label">Ticket raffle fee</div>
+                    <div className="figure-value">{bps(s.ticketRaffle.feeBps)}</div>
+                    <div className="figure-hint">For new raffles; minimum pot {eth(s.ticketRaffle.minPot)} ETH</div>
                   </div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Lottery fee</div>
-                  <div className="figure-value">{bps(s.lottery.feeBps)}</div>
-                  <div className="figure-hint">For new rounds; minimum pot {eth(s.lottery.minPot)} ETH</div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Ticket raffle fee</div>
-                  <div className="figure-value">{bps(s.ticketRaffle.feeBps)}</div>
-                  <div className="figure-hint">For new raffles; minimum pot {eth(s.ticketRaffle.minPot)} ETH</div>
-                </div>
+                )}
               </div>
             </>
           )}
@@ -193,7 +221,12 @@ export function Fairness() {
             result it dislikes into a refund or a redraw. The claim rests on neither of them colluding with a player.
           </p>
           <ul className="plain-list">
-            <li>The Chainlink adapter has been tested against a simulated coordinator, not a live one.</li>
+            {!LIVE_ON && (
+              <li>
+                Chainlink's real coordinators have accepted requests from the adapter on copies of Ethereum and Base Sepolia. A copy cannot
+                answer, so a real answer has not been seen yet.
+              </li>
+            )}
             <li>
               The vault raffle's draw is uniform over activated points. Points can be bought by trading with oneself, only activated points count, and
               whoever requests the draw closes activation for everyone else. A raffle is not a fair distribution among fee payers unless the prize is

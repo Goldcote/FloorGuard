@@ -6,8 +6,8 @@ Working notes for whoever continues this. Keep them short and true.
 
 Dark is the hero look and the default for a first visit (`index.html` sets `data-theme` before first
 paint; `src/theme.ts` remembers a choice). The name stays; the copy does not promise that a floor is
-defended. The docs say the protocol "spends its fees on buying the cheapest tokens" and that the
-effect is modest, so the headline is "Fees that buy the floor", not "guards".
+defended. The product a project meets first is the Floor Pledge, so the headline is "Royalties that
+buy the floor": it says where the money comes from and what it does, and nothing about a price.
 
 - **Base**: deep blue-black (`--bg`), surfaces one and two steps lighter. Light theme is "the vault by
   day": warm paper, dark ink, the same accents darkened for contrast. It is designed, not inverted.
@@ -21,13 +21,21 @@ effect is modest, so the headline is "Fees that buy the floor", not "guards".
 
 ## Structure
 
-- `#/` landing (outward-facing) · `#/app` overview dashboard · Trade · Vault · Play (with "The
-  house") · Fairness.
+- `#/` landing (outward-facing) · Pledge (`#/check`, the floor check, `#/pledge`, and `#/royalties`,
+  the royalty report) · `#/app`
+  overview dashboard · Trade (the floor bid first) · Vault · Play (with "The house") · Fairness.
+- A deployment may hold only the core. A route's `needs` names the contract behind it; where that
+  contract is the zero address the page is not offered and nothing on other pages speaks of it.
+- The landing is `src/landing/`: `Hero` (the promise, and a real number to test it with), `Story` (the
+  operable flywheel), `Project` (what a team does, what it can and cannot change), `Play` (the full
+  version, labelled as not part of a first launch) and `Status` (what has been checked, what nobody
+  has checked, what the owner can do).
 - Routes are in `src/routes.ts`; each page is a lazy chunk. A route with `ownHead` draws its own
   heading with `PageHead` (eyebrow, the one h1, a sentence); the shell then does not repeat the label.
   A page may carry a selection in the hash query (`#/vault/licences?holding=2`, `useRouteParam`).
 - Styles: `src/styles.css` is tokens, base components and the shell; `src/styles/world.css` is the
   landing, overview, trade, vault, fairness and house pages and everything in `src/viz/`;
+  `src/styles/pledge.css` is the floor check, the pledge page and the landing's first screen;
   `src/styles/play.css` belongs to the Play stages.
 - Modes: **Demo** (simulated in the browser, default when no deployment is reachable) and **Live**
   (a chain with a deployment). The demo is always labelled "Demo: simulated, play money".
@@ -51,7 +59,8 @@ contracts' numbers.
 
 - **One rail for the standing notices.** "Unaudited…" and "Demo: simulated, no real transactions,
   play money" share one sticky rail: side by side from 940 px, two one-line rows below. They are
-  never hidden. The landing shows the demo strip too, because what moves there is the simulation.
+  never hidden inside the app. The landing keeps the first one; its moving scene carries its own label
+  ("The demo, running in this tab"), because the number above it is not play money.
 - **Header.** The section links have an ink line that slides to the current section. Sticky with a
   blur from 940 px; in the demo a section with a single page has no second row.
 - **Phones (≤ 720 px).** The sections move to a thumb bar at the bottom (`.tab-bar`), sound and theme
@@ -68,10 +77,13 @@ contracts' numbers.
 
 | File | What it is |
 |---|---|
-| `curves.ts` | Pure maths: the bid curve and the budget-limited bid, base after a sale, saw-tooth segments, the vault's moving lock (required floor and draw chance by age, the weekly cap), the auction price, the sale split, scales. Mirrors the contracts; tested in `test/viz.test.ts`. |
+| `curves.ts` | Pure maths: the bid's climb (doubling every six hours to its base, then a share of the base a day) and the budget-limited bid, where it goes on after a sale or after new terms, saw-tooth segments, the vault's moving lock (required floor and draw chance by age, the weekly cap), the auction price, the sale split, scales. Mirrors the contracts; tested in `test/viz.test.ts`. |
 | `flywheelModel.ts` | The landing page's explainer model: the contracts' rules with example amounts. Pure, tested. |
 | `Flywheel.tsx` | The system diagram (SVG), three layouts: `wide` (landing), `strip` (overview), `tall` (phones). `emit(flow)` sends one particle. |
-| `HeroScene.tsx` | The landing hero (canvas): floor line as horizon, the demo vault's holdings on it, the demo bid rising. |
+| `HeroScene.tsx` | The landing's demo strip (canvas): floor line as horizon, the demo vault's holdings on it, the demo bid rising. |
+| `floorCheck.tsx` | The floor check's parts, shared by its page and the landing: the search box, the share slider, thirteen weeks of royalties as bars split into the pledged part and the rest. Real past sales (`src/lib/royalties.ts`). |
+| `clusters.ts` | Pure: circles packed close together (area = ETH traded), and a name broken into lines inside its circle. Tested in `test/clusters.test.ts`; `scripts/share.ts` draws the report's link picture from it. |
+| `royaltyReport.tsx` | The royalty report's two pictures: every collection as a circle, in three groups by how often its creators are paid, and a dot for each contract that turned an unknown one away. |
 | `charts.tsx` | `BidChart`, `AuctionChart` (log scale: each halving is one equal step), `HouseChart` (steps per event), `bidState`. |
 | `parts.tsx` | `TokenTile` (a placeholder pattern from the token id; no artwork is loaded), `TimeLockDial`, `DrawDial`, `PriceLockGauge`, `SplitBar`, `StatePlate`. |
 | `FairnessWalk.tsx` | Request → proof → roll → payout, operated with a sample number from the browser. |
@@ -83,13 +95,15 @@ Rules for anything that moves:
 - **A particle is an event.** The flywheel has no ambient traffic. A dot travels when a fee reached
   the budget, a sale was paid, a token went to the vault or proceeds came back; on the overview that
   is a real change in the budget, on the landing a button the visitor pressed.
-- **Say which numbers are which.** The hero reads the demo simulation (labelled); the landing story
+- **Say which numbers are which.** The floor check shows real past sales, says from when and where they
+  were read, and calls itself a description, not a forecast. The hero's scene reads the demo
+  simulation (labelled); the two are never mixed in one picture. The landing story
   is an explainer model with example amounts (labelled "not the demo, not a chain"); the fairness
   walk uses a sample number from the browser (labelled "not a draw").
-- **The curve and the bid are two things.** The curve is where the rule has taken the price; the bid
-  is what a seller is paid, never more than the budget holds and nothing below the minimum bid. A
-  budget-limited bid is a state of its own (amber, hatched ceiling, the curve dashed above it), and a
-  curve restart is drawn where it happened.
+- **The climb and the bid are two things.** The climb is where the rule has taken the price; the bid
+  is what a seller is paid, never more than the budget holds. A budget-limited bid is a state of its
+  own (amber, hatched ceiling, the climb dashed above it). The bid never jumps up: where new money or
+  new terms changed what it climbs from, the chart marks it ("new money", "new terms").
 - **History, not forecasts.** The bid's projection is its rule and is dashed; while the budget cannot
   cover the curve no projection is drawn. The house's share price is drawn from events only.
 - **60 fps or nothing.** Canvas for the hero, attribute writes for particles, transforms and opacity
@@ -103,6 +117,11 @@ Rules for anything that moves:
 
 - Not "floor support", not "guards", not "earn". The house page is not a yield product: no APY, no
   projection, and it says holders can lose part or all of what they put in.
+- "Floor Pledge", "take the pledge", "mint with a floor". A pledge binds what arrives at its address,
+  in ETH and wrapped ETH, and nothing else: the page never says that all royalties are pledged.
+- No collection shown on the floor check is connected with FloorGuard, and the page and every picture
+  made from it say so.
+- "No token today", never that there will not be one.
 - Games: half of the 2% edge goes to buybacks by default; the bankroll keeps the other half.
 - "Provably fair" means only that the draw can be checked; the expected return of every game is
   negative, and the page says so.
@@ -120,9 +139,9 @@ settled result (`gameviz.ts`). Its API and rules are in [src/fx/README.md](src/f
   anywhere else until the stage has finished showing it. The play balance in the header observes the
   same clock, so it never gives a result away early.
 - **Class names.** `styles.css` holds tokens, base components and the shell; page styles live in
-  `styles/world.css` and `styles/play.css`. Page-specific classes carry a prefix for their page or
-  component (`lp-`, `story-`, `fly-`, `ov-`, `bid-`, `vault-`, `auction-`, `licence-`, `market-`,
-  `house-`, `vessel-`, `walk-`), so the two files cannot collide. Some older classes in `world.css`
+  `styles/world.css`, `styles/pledge.css` and `styles/play.css`. Page-specific classes carry a prefix
+  for their page or component (`lp-`, `story-`, `fly-`, `ov-`, `check-`, `pledge-`, `bid-`, `vault-`,
+  `auction-`, `licence-`, `market-`, `house-`, `vessel-`, `walk-`), so the files cannot collide. Some older classes in `world.css`
   are still unprefixed (`.figure`, `.holding`, `.rung`, `.stream`, `.fuel`, `.chart`); prefix them
   when you next touch them.
 

@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 
-/** The contracts the keeper may send transactions to. */
+/** The contracts the keeper may send transactions to, each at its one address in the deployment file. */
 export const TARGET_CONTRACTS = [
   "predictionMarket",
   "points",
@@ -9,8 +9,16 @@ export const TARGET_CONTRACTS = [
   "ticketRaffle",
   "games",
   "vault",
+  "floorSweeper",
 ] as const;
 export type TargetContract = (typeof TARGET_CONTRACTS)[number];
+
+/**
+ * Everything an action can call: the contracts above, and pledges. There can be any number of pledges
+ * and no file lists them, so an action names the one it means, and the sender asks the deployment's own
+ * factory about that address before it accepts it.
+ */
+export type ActionContract = TargetContract | "floorPledge";
 
 export const TASK_NAMES = [
   "prediction",
@@ -20,6 +28,8 @@ export const TASK_NAMES = [
   "ticketRaffle",
   "games",
   "vault",
+  "pledges",
+  "sweep",
   "monitor",
 ] as const;
 export type TaskName = (typeof TASK_NAMES)[number];
@@ -27,11 +37,15 @@ export type TaskName = (typeof TASK_NAMES)[number];
 /** One permissionless call the keeper wants to make. Produced by the pure decision functions. */
 export interface Action {
   task: TaskName;
-  contract: TargetContract;
+  contract: ActionContract;
+  /** The address of the pledge, for `floorPledge`. No other contract may be named by address. */
+  at?: Address;
   functionName: string;
   args: readonly unknown[];
   /** Why, for the log. */
   reason: string;
+  /** Send only if `wei` is at least `times` what the gas costs at the current price. */
+  worth?: { wei: bigint; times: bigint };
 }
 
 export type Level = "info" | "warn" | "error";
@@ -61,6 +75,7 @@ export type ActionStatus =
   | "reverted" // mined and reverted: gas was paid
   | "pending" // sent, not mined within the timeout
   | "dry-run" // simulated successfully, not sent
+  | "waiting" // not sent: what it moves is not worth its gas yet, which is no fault
   | "skipped" // not sent: simulation reverted, budget, gas price, disabled
   | "failed"; // could not be sent
 

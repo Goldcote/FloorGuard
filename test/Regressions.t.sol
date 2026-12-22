@@ -29,6 +29,7 @@ contract RegressionsTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(address(nft), 1, 0);
@@ -316,6 +317,7 @@ contract RegressionsTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(address(nft), 1, 0); // bought at 10 ETH; the market is now 30 ETH
@@ -337,31 +339,10 @@ contract RegressionsTest is Base {
         vault.startAuction(vaultId);
         vm.stopPrank();
         assertEq(vault.auctionPrice(vaultId), 208 ether);
-        skip(2 days + 12 hours);
+        skip(1 days + 2 days + 12 hours); // it opens a day after it is started
         assertGt(vault.auctionPrice(vaultId), 30 ether); // still above the real market after 2.5 days
         skip(2 days);
         assertEq(vault.auctionPrice(vaultId), 13 ether); // and never below the unlock price
-    }
-
-    /// A buyback cooldown limits how fast anyone with cheap supply can sell into the bid.
-    function test_fillCooldownSlowsRepeatedBuybacks() public {
-        vm.startPrank(gov);
-        engine.configureBid(address(nft), 1 ether, 2 ether, 1_000, 500, true);
-        engine.setFillCooldown(address(nft), 1 hours);
-        vm.stopPrank();
-        treasury.deposit{value: 10 ether}(address(nft));
-        _mintApproved(alice, 1, address(engine));
-        _mintApproved(alice, 2, address(engine));
-
-        vm.startPrank(alice);
-        engine.sell(address(nft), 1, 0);
-        vm.expectRevert(
-            abi.encodeWithSelector(BuybackEngine.FillCooldown.selector, block.timestamp + 1 hours)
-        );
-        engine.sell(address(nft), 2, 0);
-        skip(1 hours);
-        engine.sell(address(nft), 2, 0);
-        vm.stopPrank();
     }
 
     /// A collection without ERC-2981 whose fallback returns nothing can still be traded.
@@ -404,6 +385,7 @@ contract RegressionsTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         vaultId = engine.sell(address(nft), 1, 0);
@@ -414,7 +396,7 @@ contract RegressionsTest is Base {
         uint256 vaultId = _holdingBoughtAt10();
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
-        vault.startAuctionWithPrices(vaultId, 400 ether, 100 ether);
+        vault.startExitAuction(vaultId, 100 ether);
         vm.stopPrank();
         skip(60 days);
         _pushFloor(1 ether);
@@ -426,8 +408,8 @@ contract RegressionsTest is Base {
         assertEq(vault.auctionPrice(vaultId), 100 ether);
 
         vm.prank(gov);
-        vault.startAuctionWithPrices(vaultId, 50 ether, 5 ether); // the owner can
-        assertEq(vault.auctionPrice(vaultId), 50 ether);
+        vault.startExitAuction(vaultId, 5 ether); // the owner can
+        assertEq(vault.auctionPrice(vaultId), 208 ether); // it opens high again: 16 x 130% x 10 ETH
     }
 
     /// An auction cannot be restarted before its price has fallen to the reserve.
@@ -443,7 +425,7 @@ contract RegressionsTest is Base {
         vault.startAuction(vaultId);
         assertEq(vault.auctionPrice(vaultId), 1_600 ether);
 
-        skip(4 days); // 100 ETH: not yet at the 13 ETH reserve
+        skip(1 days + 4 days); // 100 ETH: not yet at the 13 ETH reserve
         _pushFloor(13 ether);
         vm.prank(carol);
         vm.expectRevert(Vault.AuctionRunning.selector);
@@ -503,6 +485,7 @@ contract RegressionsTest is Base {
         _mintApproved(alice, 2, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(address(nft), 2, 0);
+        skip(7 days); // one unlock a week
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
         uint256 second = vault.sendToRaffle(vaultId);
@@ -640,7 +623,8 @@ contract RegressionsTest is Base {
         assertEq(vault.unlockFloorOf(vaultId), 208 ether); // 16 x the 13 ETH unlock price
 
         vm.startPrank(gov);
-        vault.relock(vaultId, block.timestamp + 1 days);
+        vault.relock(vaultId, block.timestamp + 30 days);
+        skip(7 days); // one unlock a week
         vault.governanceUnlock(vaultId);
         vm.stopPrank();
         assertEq(vault.unlockFloorOf(vaultId), 0);

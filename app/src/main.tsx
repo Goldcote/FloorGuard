@@ -10,6 +10,7 @@ import "@fontsource-variable/space-grotesk";
 import "./styles.css";
 import "./styles/world.css";
 import "./styles/play.css";
+import "./styles/pledge.css";
 
 // Development aid: fake EIP-6963 wallets for exercising the wallet menu. Stripped from production builds.
 if (import.meta.env.DEV && new URLSearchParams(window.location.search).has("mock-wallets")) {

@@ -10,8 +10,10 @@ It has two modes, switched in the header:
   browser tab, with play money and no wallet. It follows the contracts' rules through the same maths
   module the live path uses (`src/lib/gameMath.ts`), settles with a seeded pseudo-random generator,
   and runs its clock 600 times faster than real time so rounds end while you watch. It mirrors the
-  contracts' current rules: a bid that is the curve limited by the budget, a minimum bid, a curve
-  that restarts when money reaches a budget that could not cover it, points credited once per fee,
+  contracts' current rules: a bid that starts at almost nothing, doubles every six hours up to its
+  base and climbs slowly from there, that is never more than the budget and that nothing but time can
+  raise; pledges that split what arrives and are lowered only after their notice; points credited once
+  per fee,
   the prediction markets' dead band and short betting window, the games' wager cap and bankroll
   share, house shares, the vault's moving lock (daily floor samples and their median, a daily draw
   with a chance rising with age, a required floor falling with age, the weekly release cap, one
@@ -29,23 +31,40 @@ It has two modes, switched in the header:
   development build, or one built with `VITE_ENABLE_LOCAL=1`) also talks to a local node on a
   loopback address; see "Local development is not in a production build" below.
 
-The pages (hash routes, each a lazy chunk): `#/` landing · `#/app` overview · Trade (marketplace,
-floor bid) · Vault (holdings and auctions, licences, vault raffles) · Play (dice, slots, lottery,
-ticket raffles, predictions, the house) · Fairness. Design decisions are recorded in
-[DESIGN.md](DESIGN.md). The theme is dark on a first visit; the toggle's choice is remembered.
+The pages (hash routes, each a lazy chunk): `#/` landing · Pledge (the floor check, take the pledge) ·
+`#/app` overview · Trade (floor bid, marketplace) · Vault (holdings and auctions, licences, vault
+raffles) · Play (dice, slots, lottery, ticket raffles, predictions, the house) · Fairness. A page
+whose contract a deployment does not have is not shown, so a core deployment has the pledge, overview,
+floor bid, vault and fairness pages. Design decisions are recorded in [DESIGN.md](DESIGN.md). The theme
+is dark on a first visit; the toggle's choice is remembered.
 
 What each of the non-game pages shows:
 
-- **Landing**: a hero drawn from the demo simulation (the bid rising towards the floor line, the
-  demo vault's holdings resting on it), a scroll-driven, operable diagram of the flywheel running on
-  an explainer model with example amounts, the games, a fairness walkthrough, and the project's
-  status as `SECURITY.md` and `docs/AUDIT.md` state it.
+- **Landing**: the promise next to a real number to test it with (what a collection's creators were
+  paid, and how many floor NFTs a share of it was worth), the demo running as a scene, a
+  scroll-driven, operable diagram of the flywheel on an explainer model with example amounts, what a
+  project does and can change, the games as part of the full version, and the project's status as
+  `SECURITY.md` and `docs/AUDIT.md` state it.
+- **Floor check** (`#/check`): 121 collections with thirteen weeks of real royalties and floors, a
+  slider for the pledged share, how each collection's own contract behaves with a floor bid (with a
+  link to the step for those that keep a list, in
+  [the guide for collections](../docs/FOR-COLLECTIONS.md)), and a form for a collection that is not
+  listed. It reads no chain: the numbers are a file made by
+  [`research/royalties`](../research/royalties/README.md). `#/check?c=koda` opens one collection.
+- **Royalty report** (`#/royalties`): who still pays NFT creators. Every listed collection as a circle, in
+  three groups by how often its sales pay the creators, which of their contracts restrict who may move
+  the tokens, the whole table, and how it was counted. The page to link to for these numbers.
+- **Take the pledge** (`#/pledge`): the three steps for whoever owns an NFT contract (open the bid,
+  create the pledge address, make it the payout address), then what arrived, how it was split, the
+  notice before a lower pledge and the lock. The bid's form says how many tokens a week its terms can
+  buy and warns when a change would start the climb again; another form sets the lowest price at which
+  the vault may auction a token.
 - **Overview**: the flywheel with the collection's real numbers (a dot travels only when the budget
   or the vault changed), key figures, next actions and the event stream.
-- **Floor bid**: the curve over time with sales and restarts, the cap, the minimum bid, the budget
-  as a ceiling and as fuel. The curve and the bid are told apart: "the curve is at X; the budget can
-  pay Y, so the bid is Y". In the demo the chart has the whole history; on a chain it draws the
-  climb that is running now.
+- **Floor bid**: sell a token in one transaction by sending it, or with an approval first where the
+  collection's contract wants that. The climb over time with its sales, the base, the cap, and the
+  budget as a ceiling and as fuel, and how long the bid takes to come back after a sale. In the demo the chart has the last twelve climbs; on a chain it
+  draws the climb that is running now.
 - **Vault**: the moving lock. The day's unlock draw (requested, waiting, what it picked), each
   collection's 30-day median floor, today's sample and its weekly release cap, with buttons for the
   permissionless steps (take today's floor sample, request today's draw). Each holding with its state,
@@ -85,10 +104,12 @@ What each of the non-game pages shows:
   using it loads the WalletConnect SDK (a separate chunk bundled with the app) which connects to
   WalletConnect/Reown's relay and API servers and may load its modal's assets from their servers.
   Those are third-party network calls; the exact list is theirs and has not been audited here.
-- **Chains**: anvil, Ethereum, Sepolia, Base and Base Sepolia, each on its public RPC unless
+- **Chains**: Ethereum, Sepolia, Base and Base Sepolia, each on its public RPC unless
   `VITE_MAINNET_RPC_URL`, `VITE_SEPOLIA_RPC_URL`, `VITE_BASE_RPC_URL` or `VITE_BASE_SEPOLIA_RPC_URL`
-  is set. A chain without a `deployments/<chainId>.json` shows "No deployment found for this chain"
-  and is never queried.
+  is set. The app offers only those with a `deployments/<chainId>.json`, real networks before test
+  networks (`src/chains.ts`); while there is none it offers all four, each showing "No deployment found
+  for this chain", and never queries them. The front page's sentences about where the contracts run
+  follow from the same files, so they change by themselves with the first deployment.
 
 Real Rabby and MetaMask extensions have not been tested. For development, opening the dev server with
 `?mock-wallets` in the URL (for example `http://localhost:5173/?mock-wallets#/app`) announces two
@@ -102,8 +123,14 @@ Every settled bet, spin, lottery round and ticket raffle has a **Verify** button
 events, recomputes the payout step by step in the browser and shows it next to what the contract
 paid, with the settlement transaction (linked to the block explorer on chains that have one). The
 **Fairness** page explains the rules from `docs/FAIRNESS.md` and shows, for the connected chain, each
-module's randomness provider and whether it is the local mock, who owns Games and whether that is a
-contract, and the current edge, fees and limits. On a chain whose provider is the mock, every game
+module's randomness provider, who owns the contracts, and the current edge, fees and limits.
+
+A name proves nothing, so the app recognises contracts by their code (`src/lib/knownCode.ts`). A
+provider counts as Chainlink's only if its code is this project's adapter, compared against the
+fingerprint `npm run sync` takes from the build, and it answers to Chainlink's own coordinator for
+that network. The owner counts as a timelock only if its code is OpenZeppelin's `TimelockController`
+as built here, and the page then shows its delay; a plain key and any other contract are named as
+such. On a chain whose provider is the local mock or a contract the app does not recognise, every game
 screen says so. Vault raffle draws emit only the winner, so they cannot be recomputed.
 
 ## Run against a local anvil chain
@@ -259,7 +286,7 @@ cast send <treasury> "setProjectShare(address,address,uint16)" <collection> <rec
 `src/generated/` is produced by `scripts/sync-contracts.mjs`:
 
 ```sh
-npm run sync             # rewrite src/generated/abis.ts and addresses.ts (public chains only)
+npm run sync             # rewrite abis.ts, codes.ts and addresses.ts (public chains only)
 npm run sync -- --local  # also write the local anvil chain to src/generated/addresses.local.ts
 npm run sync -- --check  # write nothing, exit 1 if src/generated/ is out of date
 ```
@@ -269,8 +296,10 @@ npm run sync -- --check  # write nothing, exit 1 if src/generated/ is out of dat
   every custom error of every contract (used to decode reverts that bubble up from a nested contract).
   It is checked in so the app builds without Foundry. If the Foundry artifacts are missing, the script
   leaves the existing file alone. Run `forge build` and then `npm run sync` whenever a contract changes.
-- `addresses.ts`: one entry per `../deployments/<chainId>.json`, except the local chain. It is
-  checked in and never carries a local deployment.
+- `addresses.ts`: one entry per `../deployments/<chainId>.json`, except the local chain, with the block
+  its events start at. It is checked in and never carries a local deployment.
+- `codes.ts`: the fingerprints of this project's Chainlink adapter and of its timelock, with the places
+  where each deployment differs (its own addresses) left out. See "Fairness and Verify".
 - `addresses.local.ts` (git-ignored, only with `--local`): the entry for chain 31337. Only a
   development build, or one built with `VITE_ENABLE_LOCAL=1`, imports it. Without it the app shows
   "No deployment found for this chain" on anvil until you deploy and run `npm run sync -- --local`.
@@ -281,24 +310,33 @@ The anvil chain and its transport, the local test account, the first-visit probe
 `127.0.0.1:8545`, the "Local only" mock-settle and mock-draw buttons and the local deployment's
 addresses all sit behind one build-time switch (`src/local.ts`): `import.meta.env.DEV`, or
 `VITE_ENABLE_LOCAL=1` for a production build that is meant for a local chain. A production build
-without the flag makes no request to a loopback address, its default chain is Ethereum, and
-`grep -ri "local test account" dist/` finds nothing. `VITE_ANVIL_RPC_URL` is refused unless it is a
+without the flag makes no request to a loopback address, its default chain is the first one with a
+deployment (Ethereum while there is none), and `grep -ri "local test account" dist/` finds nothing. `VITE_ANVIL_RPC_URL` is refused unless it is a
 loopback address, and the local test account re-checks the node's chain id before it forwards a
 transaction.
 
-## Base Sepolia
+## On a public network
 
-Deploy with `script/Deploy.s.sol` (see its header for the VRF environment variables), which writes
-`deployments/84532.json`, then `npm run sync`. Optional settings, in `app/.env.local`:
+`script/deploy-testnet.sh` puts the whole protocol on Base Sepolia ([docs/TESTNET.md](../docs/TESTNET.md));
+[docs/LAUNCH.md](../docs/LAUNCH.md) is the way to Ethereum. Both end with a `deployments/<chainId>.json`,
+which `npm run sync` turns into the app's addresses. Optional settings, in `app/.env.local`:
 
 | Variable | Purpose |
 | --- | --- |
 | `VITE_BASE_SEPOLIA_RPC_URL` | RPC endpoint. Defaults to the chain's public RPC. |
-| `VITE_LOGS_FROM_BLOCK` | First block to scan for event logs. Set it to the deployment block. Logs are read in windows (`VITE_LOGS_WINDOW` blocks, 9000 by default) and what was scanned is kept in memory, so a refresh only asks for the new blocks; a scan that would need more than 40 windows starts later instead and says so in the console. If the log query fails, the offer list falls back to reading the most recent 200 offer ids directly; the bet list has no fallback (bets cannot be enumerated on-chain) and shows an error. The connected account's own offers and open bets are always looked up by their indexed topic, so they cannot be crowded out of the lists. |
-| `VITE_LOGS_WINDOW` | Largest block range of one `eth_getLogs` request. |
+| `VITE_LOGS_WINDOW` | Largest block range of one `eth_getLogs` request, 9000 by default. |
 | `VITE_ANVIL_RPC_URL` | Local node URL, development only. Defaults to `http://127.0.0.1:8545`; anything but a loopback address is ignored. |
 | `VITE_ENABLE_LOCAL` | `1` keeps the local-development machinery in a production build. Leave it unset for anything public. |
+| `VITE_PUBLIC_URL` | Where the build will be hosted. `npm run site` sets it; shared links then point at the pages with pictures. |
 | `VITE_DEMO_ONLY` | `1` builds the demo alone: no Live mode, no wallet connectors, no wallet discovery. Use it wherever the headers below cannot be sent or the origin is shared, such as GitHub Pages. |
+
+Event logs are read from the block of the deployment (its file says which) in windows of
+`VITE_LOGS_WINDOW` blocks. What was scanned is kept in memory, so a refresh only asks for the new
+blocks; a scan that would need more than 40 windows starts later instead and says so in the console.
+If the log query fails, the offer list falls back to reading the most recent 200 offer ids directly; the
+bet list has no fallback (bets cannot be enumerated on-chain) and shows an error. The connected
+account's own offers and open bets are always looked up by their indexed topic, so they cannot be
+crowded out of the lists.
 
 Reads made together go out as one multicall3 call on chains that have the contract (the public ones
 do; a bare anvil does not, and they are then sent one by one). Polling follows the chain's block
@@ -306,18 +344,25 @@ time and stops while the tab is hidden.
 
 ## Deploying
 
+One command builds the app for the address it will have, with everything a hosted site needs around
+it, and runs the checklist at the end of this section on the result. It uploads nothing.
+
+```bash
+npm run site -- https://goldcote.github.io/FloorGuard/ --demo   # the demo alone
+npm run site -- https://app.example.org/                        # a live build
+```
+
+`dist/` then also holds the tags and the picture a shared link is shown with, and one small page with
+a picture of its own for every collection of the floor check (`/c/koda/`), which sends its visitor on
+to the app. The pictures are taken with an installed Chrome (`CHROME_PATH` if it is somewhere
+unusual). Plain `npm run build` still builds the app alone.
+
 ### The demo alone
 
 The hosted demo at https://goldcote.github.io/FloorGuard/ is a demo-only build served by GitHub Pages
 from the `gh-pages` branch. Pages cannot send the headers below and `goldcote.github.io` is shared by
-every Pages site of the account, so that build must never offer Live mode or talk to a wallet:
-
-```bash
-VITE_DEMO_ONLY=1 npm run build
-```
-
-Publish `dist/` with an empty `.nojekyll` file beside it. Then run the checklist at the end of this
-section on `dist/`.
+every Pages site of the account, so that build must never offer Live mode or talk to a wallet: that is
+what `--demo` (`VITE_DEMO_ONLY=1`) is for. Publish `dist/` as it is.
 
 ### A live build
 
@@ -325,13 +370,15 @@ The build uses relative asset URLs (`base: "./"`) and has no inline script or st
 a strict Content-Security-Policy without hashes. Serve it from a dedicated origin (never from a path
 of an IPFS gateway or any origin shared with other sites: everything on an origin shares its
 storage and its wallet permissions) with these headers, adding to `connect-src` only the RPC origins
-the build was configured with:
+the build was configured with. `npm run site` writes them to `dist/_headers`, which Cloudflare Pages
+and Netlify apply by themselves; on any other host they have to be set by hand:
 
 ```
 Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://<rpc-origin-1> https://<rpc-origin-2>; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()
+Cross-Origin-Opener-Policy: same-origin-allow-popups
 ```
 
 - `frame-ancestors` cannot be set from a `<meta>` tag: it has to be this header. Use
@@ -341,10 +388,11 @@ Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), m
 - With WalletConnect enabled, its relay and API origins have to be added to `connect-src` (and its
   modal's assets to the relevant directives); they are WalletConnect's, not this app's, and have
   not been audited here.
-- Checklist before publishing a build: `VITE_ENABLE_LOCAL` unset; `VITE_LOGS_FROM_BLOCK` set to the
-  deployment block; RPC URLs set and listed in `connect-src`; `npm run sync -- --check` clean;
+- Checklist before publishing a build: `VITE_ENABLE_LOCAL` unset; at least one network with a
+  deployment and its first block; RPC URLs set and listed in `connect-src`; `npm run sync -- --check` clean;
   `grep -rE "127\.0\.0\.1|localhost:8545" dist/` and `grep -ri "local test account" dist/` empty;
-  the headers above verified on the live origin.
+  no inline script or style in `index.html`. `npm run site` checks all of these and exits with an
+  error if one fails. The last item is yours: the headers above, verified on the live origin.
 
 ## Reviewing a transaction
 
@@ -365,35 +413,39 @@ as untrusted.
 ```sh
 npm run typecheck   # tsc --noEmit
 npm run build       # typecheck + production build into dist/
-npm test            # integration test, see below
+npm test            # see below
 ```
 
-`npm test` runs nine files, one at a time (two of them share the local chain). `test/security.test.ts`
-covers the front end's defences (strict parsing, untrusted text, what a review shows, framing, the
-local-development gate, bounded log reads). `test/parity.anvil.test.ts` runs the same sequences
-through the demo simulator and through the chain and compares the numbers to the wei. `test/gameviz.test.ts` checks the pure functions behind the Play
-stages (`src/fx/gameviz.ts`). `test/fairness.test.ts` (payout recomputation), `test/wallets.test.ts`
-(wallet menu ordering), `test/demo.test.ts` (the demo simulator against the contracts' rules),
-`test/house.test.ts` (house share arithmetic against `Games.sol`'s formulas) and `test/viz.test.ts`
-(the curve, lock, auction and split maths behind the charts, and the landing's explainer model) need
-no chain. `test/anvil.test.ts` runs against a freshly deployed and seeded anvil (the steps above; it
-asserts on the seeded state, so do not click around in the app first). It
-calls every read function behind the UI and sends every transaction the UI can build from anvil's
-unlocked accounts, then asserts on the results and on the decoded custom errors. It snapshots the chain
-first and reverts afterwards, so it can be re-run. Without a reachable, deployed anvil the suite is
-skipped with a warning; it does not fail.
+`npm test` runs every file in `test/`, one at a time. What a file covers is written at its top. There
+are two kinds:
+
+- **Files with `anvil` in their name** need a local chain that has just been deployed and seeded (the
+  steps above; they assert on the seeded state, so do not click around in the app first).
+  `anvil.test.ts` calls every read function behind the UI and sends every transaction the UI can build
+  from anvil's unlocked accounts, then asserts on the results and on the decoded custom errors.
+  `parity.anvil.test.ts` runs the same sequences through the demo simulator and through the chain and
+  compares the numbers to the wei. `pledge.anvil.test.ts` takes the steps of the Pledge page with a
+  collection nobody has set up before. Each puts the chain back afterwards, so they can be run again.
+  Without such a chain they are skipped with a warning; they do not fail.
+- **All the others** need no chain: the front end's defences (`security.test.ts`), the demo against the
+  contracts' rules, payouts and house shares, the maths behind the charts, the royalty data, and the
+  pages and pictures around a hosted build. Three tests in `live.test.ts` compare with the compiled
+  contracts and are skipped until `forge build` has been run in the repository root.
 
 ## Layout
 
 ```
 scripts/sync-contracts.mjs   ABI and address generator
-src/generated/               generated, checked in
+scripts/site.ts              the hosted build and its checks; share.ts: its preview pages and pictures
+src/generated/               generated, checked in; royalties.json comes from ../research/royalties
 src/lib/reads.ts             every on-chain read, as plain functions over a viem client
 src/lib/calls.ts             every transaction the UI sends, as plain builders
 src/lib/errors.ts            custom error -> readable message
 src/lib/gameMath.ts          fee, stake, dice payout, slots table, pot split: used by live and demo
 src/lib/house.ts             house shares: the reads, the connected account's requests, the history from events
 src/lib/houseMath.ts         house shares: the contract's arithmetic (prices, spreads, tolerance), pure
+src/lib/royalties.ts         what creators were paid, and what a pledged share would have bought
+src/lib/knownCode.ts         recognises a contract by its code, see "Fairness and Verify"
 src/lib/logs.ts              event logs in bounded windows, remembered between refreshes
 src/lib/gas.ts               the gas margin over a node's estimate, and why
 src/lib/review.ts            what a transaction is in the wallet's terms, for the review dialog
@@ -403,6 +455,7 @@ src/deployments.ts           the deployments the build knows (public ones, plus 
 src/viz/                     visualisations: curve maths, flywheel diagram, hero, charts, lock mechanisms
 src/fx/                      effects for the Play stages: motion, particles, counts, reveal clock (see its README)
 src/styles.css               tokens, base components and the shell; src/styles/ holds the page styles
+src/landing/                 the front page, one file per part
 src/demo/                    demo mode: the in-browser simulated protocol and the mode switch
 src/routes.ts                hash routes; src/theme.ts light/dark; src/brand.tsx logo and floor line
 src/WalletMenu.tsx           wallet picker and chain selector; src/lib/wallets.ts its ordering rules
@@ -410,5 +463,5 @@ src/hooks.ts                 react-query wrappers around lib/reads.ts (polling a
 src/tx.tsx                   transaction runner: review dialog, simulate, sign, wait, result
 src/localWallet.ts           local-only connector for anvil's unlocked accounts
 src/tabs/                    one file per page, plus Verify.tsx and gamesShared.tsx
-test/                        two anvil test files (integration, simulator parity) and seven chain-free unit test files
+test/                        the tests, see "Checks"
 ```

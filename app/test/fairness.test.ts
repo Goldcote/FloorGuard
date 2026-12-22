@@ -1,4 +1,4 @@
-// Pure unit tests: no chain needed.
+// The recomputation behind the Verify buttons: payouts, the edge and how a pot is split. No chain needed.
 import { describe, expect, it } from "vitest";
 import { parseEther } from "viem";
 import { edgeFromFee, recomputeBet, splitPot } from "../src/lib/fairness";

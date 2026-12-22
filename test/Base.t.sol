@@ -96,9 +96,23 @@ abstract contract Base is Test {
         marketplace.setCollectionSupport(address(nft), true);
         vm.prank(gov);
         games.setCollectionSupport(address(nft), true);
+        vm.prank(gov);
+        vault.setPlayersCollection(address(nft), true);
         vm.deal(alice, 1_000 ether);
         vm.deal(bob, 1_000 ether);
         vm.deal(carol, 1_000 ether);
+    }
+
+    /// Puts a collection's bid at its base, as if it had climbed there undisturbed. For tests that are
+    /// about something else; the climb has its own in BidRules.
+    function _climbToBase(address collection) internal {
+        (uint128 base,,,, uint16 growth, uint16 step, bool active) = engine.bids(collection);
+        uint256 word = uint256(base) | block.timestamp << 128 | uint256(growth) << 168 | uint256(step) << 184
+            | uint256(active ? 1 : 0) << 200;
+        // `bids` is storage slot 4; the second word of a Bid holds everything from `fromPrice` on
+        uint256 slot = uint256(keccak256(abi.encode(collection, uint256(4)))) + 1;
+        vm.store(address(engine), bytes32(slot), bytes32(word));
+        assertEq(engine.curvePrice(collection), base, "storage layout");
     }
 
     function _mintApproved(address to, uint256 tokenId, address operator) internal {
