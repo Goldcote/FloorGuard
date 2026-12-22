@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Script} from "forge-std/Script.sol";
+import {Script, console2} from "forge-std/Script.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -20,14 +20,33 @@ import {TicketRaffle} from "../src/TicketRaffle.sol";
 import {Lottery} from "../src/Lottery.sol";
 import {IPLicenseManager} from "../src/IPLicenseManager.sol";
 import {FloorPledgeFactory} from "../src/FloorPledgeFactory.sol";
-import {FloorSweeper} from "../src/periphery/FloorSweeper.sol";
+import {FloorSweeper, IFlashLender} from "../src/periphery/FloorSweeper.sol";
 import {SalesFloorOracle} from "../src/oracles/SalesFloorOracle.sol";
 import {PushFloorOracle} from "../src/oracles/PushFloorOracle.sol";
-import {ChainlinkVRFRandomness} from "../src/randomness/ChainlinkVRFRandomness.sol";
+import {ChainlinkVRFRandomness, IVRFCoordinatorV2Plus} from "../src/randomness/ChainlinkVRFRandomness.sol";
+import {IRandomnessProvider, IRandomnessConsumer, IWETH} from "../src/interfaces/IFloorGuard.sol";
+
+/// @dev The part of Chainlink's coordinator that tells who pays for the randomness.
+interface IVRFSubscriptions {
+    function getSubscription(uint256 subId)
+        external
+        view
+        returns (
+            uint96 balance,
+            uint96 nativeBalance,
+            uint64 requests,
+            address subOwner,
+            address[] memory consumers
+        );
+}
 
 /// @notice What a deployment consists of, how it is written to `deployments/<chainId>.json` and read back,
-///         and the checks that every part points where it should. Deploy, AcceptOwnership and
-///         CheckDeployment all use the same ones.
+///         and the checks that every part is what it claims to be and points where it should. Deploy,
+///         AcceptOwnership and CheckDeployment all use the same ones.
+///
+///         The file comes from whoever deployed, so nothing in it is taken on trust: every contract's code is
+///         compared with what this repository builds, the timelock's address proves who it was built for, and
+///         each contract's first event has to be among those that were read.
 abstract contract DeploymentBase is Script {
     using stdJson for string;
 
@@ -36,6 +55,7 @@ abstract contract DeploymentBase is Script {
     uint256 internal constant LOCAL = 31_337;
     uint256 internal constant ETHEREUM = 1;
     uint256 internal constant SEPOLIA = 11_155_111;
+    uint256 internal constant OPTIMISM = 10;
     uint256 internal constant BASE = 8_453;
     uint256 internal constant BASE_SEPOLIA = 84_532;
     /// @dev Morpho Blue has the same address on Ethereum, Base and both test networks.
@@ -66,6 +86,7 @@ abstract contract DeploymentBase is Script {
         address lotteryRandomness;
         address governor; // who controls the protocol, through the timelock if there is one
         address timelock;
+        uint256 timelockDelay; // in seconds, when it was built
         address guardian;
         address weth;
         address lender;
@@ -93,6 +114,16 @@ abstract contract DeploymentBase is Script {
         if (chainId == BASE) return 0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634;
         if (chainId == SEPOLIA) return 0x9DdfaCa8183c41ad55329BdeeD9F6A8d53168B1B;
         if (chainId == BASE_SEPOLIA) return 0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE;
+        return address(0);
+    }
+
+    /// @notice Wrapped ETH on the networks this script knows, or zero.
+    function officialWeth(uint256 chainId) public pure returns (address) {
+        if (chainId == ETHEREUM) return 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+        if (chainId == SEPOLIA) return 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14;
+        if (chainId == OPTIMISM || chainId == BASE || chainId == BASE_SEPOLIA) {
+            return 0x4200000000000000000000000000000000000006;
+        }
         return address(0);
     }
 
@@ -174,6 +205,10 @@ abstract contract DeploymentBase is Script {
     /// @notice Reverts, naming the part, unless everything points where it should and belongs to `owner` or
     ///         is waiting for `owner` to accept it.
     function check(Deployment memory d, address owner) public view {
+        require(!isFull(d) || !isRealNetwork(block.chainid), "real network: core only");
+        require(isFull(d) || address(d.raffle) == address(0), "core: the vault has a raffle");
+        address known = officialWeth(block.chainid);
+        require(known == address(0) || d.weth == known, "not the known wrapped ETH");
         _checkFloor(d);
         if (isFull(d)) _checkModules(d);
         _checkRandomness(d);
@@ -262,6 +297,10 @@ abstract contract DeploymentBase is Script {
             require(owner == d.governor, "owner");
         } else {
             require(owner == d.timelock, "the timelock is not the owner");
+            require(
+                d.timelock == timelockAddress(d.governor, d.timelockDelay, d.deployBlock),
+                "timelock: not built for this owner alone"
+            );
             TimelockController t = TimelockController(payable(d.timelock));
             require(!real || t.getMinDelay() >= MIN_TIMELOCK, "timelock: delay");
             require(
@@ -281,6 +320,85 @@ abstract contract DeploymentBase is Script {
         }
     }
 
+    /// @notice Where Deploy puts a timelock with `governor` as its only proposer and executor and without an
+    ///         administrator. The address follows from the code, those arguments and the block, so a timelock
+    ///         that somebody else can use too, or a later block than the real one, gives another address.
+    function timelockAddress(address governor, uint256 delay, uint256 deployBlock)
+        public
+        pure
+        returns (address)
+    {
+        address[] memory who = new address[](1);
+        who[0] = governor;
+        bytes memory code =
+            abi.encodePacked(type(TimelockController).creationCode, abi.encode(delay, who, who, address(0)));
+        return vm.computeCreate2Address(bytes32(deployBlock), keccak256(code));
+    }
+
+    /// @notice Reverts, naming the part, unless every contract has exactly the code that this repository
+    ///         builds. The same constructor arguments give the same code, fixed addresses included, so a copy
+    ///         of each is made here and compared. It has to run at the commit the deployment was made from.
+    function checkCode(Deployment memory d, address owner) public {
+        _same(d.treasury, new Treasury(owner), "treasury");
+        _same(d.salesOracle, new SalesFloorOracle(owner), "sales oracle");
+        _same(d.vault, new Vault(owner, d.treasury, d.salesOracle), "vault");
+        _same(d.engine, new BuybackEngine(owner, d.treasury, d.vault), "engine");
+        require(
+            address(d.pledges).codehash
+                == address(new FloorPledgeFactory(d.treasury, IWETH(d.weth))).codehash,
+            "pledges: not this repository's code"
+        );
+        require(
+            address(d.sweeper).codehash
+                == address(new FloorSweeper(address(d.engine), IWETH(d.weth), IFlashLender(d.lender)))
+                .codehash,
+            "sweeper: not this repository's code"
+        );
+        _sameAdapter(d, owner, d.vaultRandomness, address(d.vault), "vault randomness");
+        if (isFull(d)) _checkCodeOfModules(d, owner);
+    }
+
+    function _checkCodeOfModules(Deployment memory d, address owner) private {
+        IRandomnessProvider none = IRandomnessProvider(address(0));
+        _same(d.points, new Points(owner), "points");
+        _same(d.raffle, new VaultRaffle(owner, d.points, address(d.vault), none), "vault raffle");
+        _same(d.pushOracle, new PushFloorOracle(owner), "push oracle");
+        _same(d.marketplace, new Marketplace(owner, d.treasury), "marketplace");
+        _same(d.prediction, new PredictionMarket(owner, d.treasury, d.pushOracle), "prediction market");
+        _same(d.games, new Games(owner, d.treasury, none), "games");
+        _same(d.ticketRaffle, new TicketRaffle(owner, d.treasury, none), "ticket raffle");
+        _same(d.lottery, new Lottery(owner, d.treasury, none), "lottery");
+        _same(d.licenses, new IPLicenseManager(owner, d.vault, d.treasury), "licences");
+        _sameAdapter(d, owner, d.randomness, address(d.raffle), "raffle randomness");
+        _sameAdapter(d, owner, d.gamesRandomness, address(d.games), "games randomness");
+        _sameAdapter(d, owner, d.ticketRaffleRandomness, address(d.ticketRaffle), "ticket raffle randomness");
+        _sameAdapter(d, owner, d.lotteryRandomness, address(d.lottery), "lottery randomness");
+    }
+
+    function _same(Ownable part, Ownable copy, string memory name) private view {
+        require(
+            address(part).codehash == address(copy).codehash,
+            string.concat(name, ": not this repository's code")
+        );
+    }
+
+    function _sameAdapter(
+        Deployment memory d,
+        address owner,
+        address adapter,
+        address consumer,
+        string memory name
+    ) private {
+        if (block.chainid == LOCAL) return; // a mock that anyone can answer
+        _same(
+            Ownable(adapter),
+            new ChainlinkVRFRandomness(
+                owner, IVRFCoordinatorV2Plus(d.vrfCoordinator), IRandomnessConsumer(consumer), 0, 0
+            ),
+            name
+        );
+    }
+
     /// @dev Whether `owner` still has to accept `part`.
     function _waiting(address part, address owner) internal view returns (bool) {
         return Ownable(part).owner() != owner && Ownable2Step(part).pendingOwner() == owner;
@@ -289,6 +407,44 @@ abstract contract DeploymentBase is Script {
     function _isMock(Deployment memory d, address part) internal pure returns (bool) {
         return part == d.vaultRandomness || part == d.randomness || part == d.gamesRandomness
             || part == d.ticketRaffleRandomness || part == d.lotteryRandomness;
+    }
+
+    /// @dev Prints what no check can decide, because only people know what it should be. For whoever is about
+    ///      to accept the contracts, or to put money into them.
+    function _describe(Deployment memory d) internal view {
+        console2.log(
+            "  controlled by", d.governor, isPlainKey(d.governor) ? "(a single key)" : "(a contract)"
+        );
+        if (d.timelock == address(0)) {
+            console2.log("  NO DELAY: the owner acts at once");
+        } else {
+            uint256 delay = TimelockController(payable(d.timelock)).getMinDelay();
+            console2.log("  every owner action waits in public for this many hours:", delay / 1 hours);
+        }
+        console2.log("  guardian, who can lower or pause a bid at once:", d.guardian);
+        if (d.vault.raffleRenounced()) {
+            console2.log("  NFTs can leave the vault only by public auction, for good");
+        } else if (address(d.vault.raffle()) == address(0)) {
+            console2.log("  no raffle: the owner can still name one, once, and so decide where prizes go");
+        } else {
+            console2.log("  raffle, which hands out prizes:", address(d.vault.raffle()));
+        }
+        if (block.chainid == LOCAL) return;
+        ChainlinkVRFRandomness a = ChainlinkVRFRandomness(d.vaultRandomness);
+        console2.log("  the daily draw is paid by Chainlink subscription", a.subscriptionId());
+        try IVRFSubscriptions(d.vrfCoordinator).getSubscription(a.subscriptionId()) returns (
+            uint96, uint96 nativeBalance, uint64, address subOwner, address[] memory consumers
+        ) {
+            console2.log("    which belongs to", subOwner);
+            console2.log("    and has this many thousandths of an ETH left:", nativeBalance / 1e15);
+            bool added;
+            for (uint256 i; i < consumers.length; ++i) {
+                if (consumers[i] == d.vaultRandomness) added = true;
+            }
+            if (!added) console2.log("    NO DRAW YET: its owner still has to add the consumer", address(a));
+        } catch {
+            console2.log("    WHICH DOES NOT EXIST: there will be no draws");
+        }
     }
 
     /// @notice Permissions that a look at the contracts' state cannot show, because they can be given to any
@@ -318,6 +474,9 @@ abstract contract DeploymentBase is Script {
         if (e.emitter == address(d.salesOracle) && kind == SalesFloorOracle.ReporterSet.selector) {
             if (who == address(d.engine) || (isFull(d) && who == address(d.marketplace))) return "";
             return _named("sales oracle: reporter ", who);
+        }
+        if (e.emitter == address(d.salesOracle) && kind == SalesFloorOracle.ParamsSet.selector) {
+            return "sales oracle: parameters changed";
         }
         if (e.emitter == address(d.engine) && kind == BuybackEngine.StewardAppointed.selector) {
             return _named("engine: steward appointed for ", who);
@@ -364,7 +523,24 @@ abstract contract DeploymentBase is Script {
                 uint256 to = from + range - 1 < block.number ? from + range - 1 : block.number;
                 log = _join(log, vm.eth_getLogs(from, to, emitters[i], new bytes32[](0)));
             }
+            // the timelock's address answers for its beginning, see `timelockAddress`
+            require(
+                emitters[i] == d.timelock || _begins(log, emitters[i]),
+                "deployBlock is later than the deployment"
+            );
         }
+    }
+
+    /// @dev An owned contract's first event names its first owner, and none after it can look like that. If it
+    ///      is missing, events were left out.
+    function _begins(Entry[] memory log, address emitter) internal pure returns (bool) {
+        for (uint256 i; i < log.length; ++i) {
+            if (
+                log[i].emitter == emitter && log[i].topics.length == 3
+                    && log[i].topics[0] == Ownable.OwnershipTransferred.selector && log[i].topics[1] == 0
+            ) return true;
+        }
+        return false;
     }
 
     function _join(Entry[] memory log, VmSafe.EthGetLogs[] memory part)
@@ -415,6 +591,7 @@ abstract contract DeploymentBase is Script {
         vm.serializeAddress(key, "guardian", d.guardian);
         vm.serializeAddress(key, "governor", d.governor);
         vm.serializeAddress(key, "timelock", d.timelock);
+        vm.serializeUint(key, "timelockDelay", d.timelockDelay);
         // the block to start reading events from; the app, the keeper and the checks need it
         vm.serializeUint(key, "deployBlock", d.deployBlock);
         vm.writeJson(vm.serializeAddress(key, "owner", owner), deploymentPath());
@@ -448,6 +625,7 @@ abstract contract DeploymentBase is Script {
         d.guardian = json.readAddress(".guardian");
         d.governor = json.readAddress(".governor");
         d.timelock = json.readAddress(".timelock");
+        d.timelockDelay = json.readUint(".timelockDelay");
         d.deployBlock = json.readUint(".deployBlock");
         owner = json.readAddress(".owner");
     }

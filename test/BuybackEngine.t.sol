@@ -185,21 +185,44 @@ contract BuybackEngineTest is Base {
         engine.setGuardian(guardian);
 
         vm.startPrank(guardian);
-        vm.expectRevert(BuybackEngine.InvalidConfig.selector);
-        engine.lowerBid(address(nft), 11 ether, 15 ether, true); // base up
-        vm.expectRevert(BuybackEngine.InvalidConfig.selector);
-        engine.lowerBid(address(nft), 10 ether, 16 ether, true); // cap up
-        engine.lowerBid(address(nft), 6 ether, 8 ether, true);
-        assertEq(engine.currentBid(address(nft)), 6 ether);
-        engine.lowerBid(address(nft), 6 ether, 8 ether, false); // pause
+        engine.lowerBid(address(nft), 11 ether, 16 ether); // higher than what stands: nothing goes up
+        _expectTerms(10 ether, 15 ether, true);
+        assertEq(engine.currentBid(address(nft)), 10 ether);
+        engine.lowerBid(address(nft), 6 ether, 8 ether);
+        _expectTerms(6 ether, 8 ether, true);
+        assertEq(engine.currentBid(address(nft)), 0.0001 ether); // and up again from there
+        skip(5 days);
+        assertGe(engine.currentBid(address(nft)), 6 ether);
+
+        engine.pauseBid(address(nft));
         assertEq(engine.currentBid(address(nft)), 0);
+        engine.lowerBid(address(nft), 6 ether, 7 ether); // may still lower, not reopen
+        _expectTerms(6 ether, 7 ether, false);
+        engine.pauseBid(address(nft)); // twice is no error
+
         vm.expectRevert(BuybackEngine.InvalidConfig.selector);
-        engine.lowerBid(address(nft), 6 ether, 8 ether, true); // cannot reactivate
+        engine.lowerBid(address(nft), 0.0001 ether - 1, 1 ether);
+        vm.expectRevert(BuybackEngine.InvalidConfig.selector);
+        engine.lowerBid(address(nft), 2 ether, 1 ether);
+        vm.expectRevert(BuybackEngine.InactiveCollection.selector); // there is no such bid
+        engine.lowerBid(address(treasury), 1 ether, 1 ether);
+        vm.expectRevert(BuybackEngine.InactiveCollection.selector);
+        engine.pauseBid(address(treasury));
         vm.stopPrank();
 
-        vm.prank(alice);
+        vm.startPrank(alice);
         vm.expectRevert(BuybackEngine.NotGuardian.selector);
-        engine.lowerBid(address(nft), 1 ether, 1 ether, false);
+        engine.lowerBid(address(nft), 1 ether, 1 ether);
+        vm.expectRevert(BuybackEngine.NotGuardian.selector);
+        engine.pauseBid(address(nft));
+        vm.stopPrank();
+    }
+
+    function _expectTerms(uint256 base, uint256 cap, bool active) private view {
+        (uint128 base_, uint128 cap_,,,,, bool active_) = engine.bids(address(nft));
+        assertEq(base_, base);
+        assertEq(cap_, cap);
+        assertEq(active_, active);
     }
 
     function test_sell_revertsForInactiveCollection() public {
@@ -289,8 +312,7 @@ contract BuybackEngineTest is Base {
     /// A fill pays exactly the quoted bid out of the collection's budget, and nothing else moves.
     function testFuzz_sell_accounting(uint32 wait, uint16 stepDown) public {
         stepDown = uint16(bound(stepDown, 0, 5_000));
-        vm.prank(gov);
-        engine.configureBid(address(nft), 10 ether, 15 ether, 1_000, stepDown, true);
+        _openAnother(10 ether, 15 ether, 1_000, stepDown);
         skip(wait);
 
         uint256 bid = engine.currentBid(address(nft));
@@ -301,7 +323,7 @@ contract BuybackEngineTest is Base {
 
         assertEq(alice.balance - before, bid);
         assertEq(treasury.budgetOf(address(nft)), 100 ether - bid);
-        assertEq(address(treasury).balance, 100 ether - bid);
+        assertEq(address(treasury).balance, 200 ether - bid); // the collection from setUp has the rest
         assertEq(address(engine).balance, 0);
         assertEq(engine.currentBid(address(nft)), bid * (10_000 - stepDown) / 10_000);
     }

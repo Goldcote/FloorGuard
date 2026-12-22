@@ -23,8 +23,9 @@ contract TeamNft is ERC721, Ownable {
 
 /// @notice The one rule that protects a collection's money from everyone, its own steward and the protocol
 ///         owner included: the bid never jumps. Only time raises it, and at a limited speed, so a price is
-///         open to every holder before a higher one is. Every attack found in the two reviews of December
-///         2026 is replayed here.
+///         open to every holder before a higher one is. And nobody can dip it for a moment to turn away a
+///         seller: whoever lowers it starts it from the bottom. Every attack found in the three reviews of
+///         December 2026 is replayed here.
 contract BidRulesTest is Base {
     uint256 internal constant MIN = 0.0001 ether;
     uint256 internal constant DOUBLING = 6 hours;
@@ -160,11 +161,40 @@ contract BidRulesTest is Base {
                 assertTrue(who == team && engine.onHold(address(art))); // the only reason to refuse
             }
         } else {
-            (uint128 base, uint128 cap,,,,, bool active) = engine.bids(address(art));
-            if (base == 0) return;
-            uint256 lower = bound(x, MIN, base);
-            vm.prank(guardian);
-            engine.lowerBid(address(art), uint128(lower), cap, active && (r >> 240) % 3 != 0);
+            (, uint128 cap,,,,,) = engine.bids(address(art));
+            vm.startPrank(guardian);
+            if (cap == 0) {
+                vm.expectRevert(BuybackEngine.InactiveCollection.selector); // never opened
+                engine.pauseBid(address(art));
+            } else if ((r >> 240) % 3 == 0) {
+                engine.pauseBid(address(art));
+            } else {
+                // never refused, whatever the terms are by then
+                uint256 base = bound(x, MIN, 1_000 ether);
+                engine.lowerBid(address(art), uint128(base), uint128(bound(x >> 40, base, 10_000 ether)));
+            }
+            vm.stopPrank();
+        }
+    }
+
+    /// Terms leave the bid where it stands, shut it, or send it to the bottom. There is nothing in between,
+    /// so nobody can lower it by just as much as it takes to refuse the seller they see coming. And once it
+    /// has been down it stays down: nothing but time brings it back.
+    function testFuzz_whoeverLowersTheBidGivesUpTheClimb(uint256[12] memory moves, uint256 wait) public {
+        _pay(100 ether);
+        _configure(team, 50 ether, 200 ether, 2_000, 1_000, true);
+        skip(bound(wait, 0, 30 days));
+        uint256 start = _bid();
+        bool dipped;
+        for (uint256 i; i < moves.length; ++i) {
+            uint256 r = moves[i];
+            uint256 before = _bid();
+            uint256 op = 2 + (r % 5 == 0 ? 0 : 2 + r % 5); // money, the owner, the steward, the guardian
+            _move(op, r >> 16, r);
+            uint256 now_ = _bid();
+            assertTrue(now_ == before || now_ == 0 || now_ == MIN, "a dip that keeps some of the climb");
+            if (now_ < start) dipped = true;
+            if (dipped) assertLe(now_, MIN, "came back without the time it takes");
         }
     }
 
@@ -206,7 +236,8 @@ contract BidRulesTest is Base {
 
     // ---------------------------------------------------------------- terms
 
-    /// A higher base is reached by climbing, from where the bid stands. A lower one applies at once.
+    /// A higher base is reached by climbing, from where the bid stands. So is anything else that changes at a
+    /// base at or above the standing bid. A lower base starts the climb from the bottom.
     function test_changingTheBase() public {
         _pay(100 ether);
         _configure(team, 1 ether, 50 ether, 1_000, 500, true);
@@ -215,8 +246,28 @@ contract BidRulesTest is Base {
         assertEq(_bid(), 1 ether);
         skip(12 hours);
         assertEq(_bid(), 4 ether);
-        _configure(team, 0.5 ether, 50 ether, 1_000, 500, true);
-        assertEq(_bid(), 0.5 ether);
+        _configure(team, 4 ether, 10 ether, 3_000, 600, true); // the bid itself is not touched
+        assertEq(_bid(), 4 ether);
+        _configure(team, 4 ether - 1, 10 ether, 3_000, 600, true);
+        assertEq(_bid(), MIN);
+        _configure(team, 0.5 ether, 10 ether, 1_000, 600, true);
+        skip(75 hours);
+        assertGe(_bid(), 0.5 ether);
+    }
+
+    /// A lower cap than the standing bid is a lower bid too.
+    function test_aLowerCapStartsTheClimbAgain() public {
+        _pay(100 ether);
+        _configure(team, 1 ether, 50 ether, 1_000, 500, true);
+        _climbToBase(address(art));
+        skip(10 days);
+        assertEq(_bid(), 2 ether);
+        uint256 state = vm.snapshotState();
+        _configure(team, 2 ether, 2 ether, 1_000, 500, true);
+        assertEq(_bid(), 2 ether);
+        vm.revertToState(state);
+        _configure(team, 1.9 ether, 1.9 ether, 1_000, 500, true);
+        assertEq(_bid(), MIN);
     }
 
     /// A new speed counts from now, not for the time that has already passed.
@@ -314,7 +365,8 @@ contract BidRulesTest is Base {
         _configure(team, 1 ether, 2 ether, 1_000, 500, true);
         _climbToBase(address(art));
         vm.prank(guardian);
-        engine.lowerBid(address(art), 1 ether, 2 ether, false);
+        engine.pauseBid(address(art));
+        assertEq(_bid(), 0);
         assertTrue(engine.onHold(address(art)));
         vm.prank(team);
         vm.expectRevert(BuybackEngine.OnHold.selector);
@@ -354,5 +406,100 @@ contract BidRulesTest is Base {
         vm.prank(bob);
         vault.buy{value: opening}(1);
         assertEq(art.ownerOf(1), bob);
+    }
+
+    /// Third review, finding 1. A steward who sees each sale before it is mined cuts the base to just under
+    /// the seller's minimum in front of it and puts it back behind it. That used to cost one percent of the
+    /// price and four minutes, so the bid climbed on while nobody could sell, up to the whole budget: 100 ETH
+    /// for the steward's one token. Now the first seller turned away costs the whole climb.
+    function test_attack_refuseTheSalesYouSeeComing() public {
+        _pay(100 ether);
+        _configure(team, 1_000 ether, 1_000 ether, 0, 0, true);
+        while (_bid() < 1 ether) skip(10 minutes);
+        uint256 shown = _bid();
+        uint256 minPrice = shown * 99 / 100;
+        uint256 id = art.mint(alice);
+
+        _configure(team, minPrice - 1, 1_000 ether, 0, 0, true);
+        vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidBelowMinimum.selector, MIN, minPrice));
+        vm.prank(alice);
+        art.safeTransferFrom(alice, address(engine), id, abi.encode(minPrice));
+        _configure(team, 1_000 ether, 1_000 ether, 0, 0, true);
+        assertEq(_bid(), MIN);
+
+        // The same again and again: in thirty days the steward gets nowhere, and in the end the holder sells.
+        uint256 end = block.timestamp + 30 days;
+        uint256 highest;
+        while (block.timestamp < end) {
+            skip(1 hours);
+            if (_bid() >= 1 ether) {
+                _configure(team, 0.99 ether, 1_000 ether, 0, 0, true);
+                _configure(team, 1_000 ether, 1_000 ether, 0, 0, true);
+            }
+            if (_bid() > highest) highest = _bid();
+        }
+        assertLt(highest, 1.2 ether); // the steward's own waiting between two looks
+        assertEq(treasury.budgetOf(address(art)), 100 ether);
+    }
+
+    /// Third review, finding 6a. The drop after each sale limits what one party can sell at once. A steward
+    /// who sets it to zero in front of its own sales used to get the full price for every one of them.
+    function test_attack_noDropForYourOwnSales() public {
+        _pay(100 ether);
+        _configure(team, 1.5 ether, 1.5 ether, 1_000, 1_500, true);
+        _climbToBase(address(art));
+        _configure(team, 1.5 ether, 1.5 ether, 1_000, 1_499, true);
+        assertEq(_bid(), MIN);
+        // a bigger drop protects the budget better, and does not touch the bid
+        skip(4 days);
+        assertEq(_bid(), 1.5 ether);
+        _configure(team, 1.5 ether, 1.5 ether, 1_000, 2_000, true);
+        assertEq(_bid(), 1.5 ether);
+    }
+
+    /// Third review, finding 4. The guardian's stop used to be refused when the prices it named were above
+    /// those of the moment, so one sale or one call by the steward in front of it was enough to prevent it.
+    function test_attack_getInFrontOfTheGuardian() public {
+        _pay(100 ether);
+        _configure(team, 1 ether, 50 ether, 1_000, 1_500, true);
+        _climbToBase(address(art));
+        _configure(team, 1 ether, 40 ether, 1_000, 1_600, true);
+        _sell(alice);
+        (uint128 base,,,,,,) = engine.bids(address(art));
+        assertLt(base, 1 ether);
+
+        uint256 state = vm.snapshotState();
+        vm.prank(guardian);
+        engine.pauseBid(address(art));
+        assertFalse(engine.isFillable(address(art)));
+        vm.revertToState(state);
+
+        // lowering with the old numbers changes nothing for the worse and does not fail
+        uint256 standing = _bid();
+        vm.prank(guardian);
+        engine.lowerBid(address(art), 1 ether, 50 ether);
+        (uint128 base2, uint128 cap2,,,,,) = engine.bids(address(art));
+        assertEq(base2, base);
+        assertEq(cap2, 40 ether);
+        assertEq(_bid(), standing);
+    }
+
+    /// Third review, finding 6b. At a drop of a third or more, one token given away for a ten-thousandth of an
+    /// ETH took the base with it, and the bid needed the steward to come back. Now one sale takes the base
+    /// down by half and one step at most.
+    function test_attack_giveOneTokenAwayToWipeOutTheBase() public {
+        _pay(100 ether);
+        uint16[5] memory steps = [uint16(500), 1_500, 2_500, 3_334, 5_000];
+        uint256[5] memory left = [uint256(0.8075 ether), 0.4675 ether, 0.375 ether, 0.3333 ether, 0.25 ether];
+        for (uint256 i; i < 5; ++i) {
+            uint256 state = vm.snapshotState();
+            _configure(team, 1 ether, 2 ether, 1_000, steps[i], true);
+            assertEq(_sell(alice), MIN);
+            (uint128 base,,,,,,) = engine.bids(address(art));
+            assertEq(base, left[i]);
+            skip(4 days);
+            assertGe(_bid(), left[i]);
+            vm.revertToState(state);
+        }
     }
 }

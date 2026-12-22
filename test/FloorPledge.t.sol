@@ -50,6 +50,50 @@ contract PickyProject {
     }
 }
 
+/// @dev Like Blur's pool: a wrapped ETH that nobody but its holder can move, and only by taking the ETH out.
+contract MarketPool {
+    mapping(address => uint256) public balanceOf;
+
+    function depositFor(address account) external payable {
+        balanceOf[account] += msg.value;
+    }
+
+    function withdraw(uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        (bool ok,) = msg.sender.call{value: amount}("");
+        require(ok);
+    }
+}
+
+/// @dev A "wrapper" that tries everything a pledge can do while the pledge is calling it.
+contract HostileWrapper {
+    FloorPledge internal immutable target;
+    uint256 public refused;
+
+    constructor(FloorPledge target_) {
+        target = target_;
+    }
+
+    function balanceOf(address) external pure returns (uint256) {
+        return 1 ether;
+    }
+
+    function withdraw(uint256) external {
+        bytes[6] memory calls = [
+            abi.encodeCall(target.flush, ()),
+            abi.encodeCall(target.unwrap, (IWETH(address(this)))),
+            abi.encodeCall(target.setPledge, (1)),
+            abi.encodeCall(target.lockPledge, (type(uint40).max)),
+            abi.encodeCall(target.withdraw, (payable(address(this)))),
+            abi.encodeCall(target.transferProject, (address(this)))
+        ];
+        for (uint256 i; i < calls.length; ++i) {
+            (bool ok,) = address(target).call(calls[i]);
+            if (!ok) ++refused;
+        }
+    }
+}
+
 contract FloorPledgeTest is Base {
     MockWETH internal weth;
     FloorPledgeFactory internal factory;
@@ -333,7 +377,7 @@ contract FloorPledgeTest is Base {
         address second = address(factory.create(address(nft), 7_000, 0));
         vm.stopPrank();
         assertTrue(first != expected && second != expected && first != second);
-        assertEq(factory.createdBy(bob), 2);
+        assertEq(factory.pledgeCountBy(bob), 2);
         vm.prank(team);
         assertEq(address(factory.create(address(nft), 7_000, 0)), expected);
     }
@@ -372,6 +416,70 @@ contract FloorPledgeTest is Base {
         assertEq(page[1], made[0]);
         assertEq(factory.pledgesOf(address(nft), 5, 10).length, 0);
         assertEq(factory.pledgesOf(address(nft), 50, 10).length, 0);
+    }
+
+    /// Anyone can add to a collection's list, so a page or a bot that only reads its beginning could be made
+    /// to miss the project's own pledge. The list by creator is the project's alone.
+    function test_strangersCannotHideAProjectsOwnPledge() public {
+        for (uint256 i; i < 60; ++i) {
+            vm.prank(address(uint160(0x1000 + i)));
+            factory.create(address(nft), 1, 0);
+        }
+        address[] memory page = factory.pledgesOf(address(nft), 0, 50);
+        for (uint256 i; i < page.length; ++i) {
+            assertTrue(page[i] != address(pledge)); // pushed off the first page
+        }
+        address[] memory own = factory.pledgesBy(team, 0, 50);
+        assertEq(own.length, 1);
+        assertEq(own[0], address(pledge));
+
+        vm.prank(team);
+        address second = address(factory.create(address(treasury), 7_000, 0)); // for another collection
+        own = factory.pledgesBy(team, 0, 1);
+        assertEq(own.length, 1);
+        assertEq(own[0], second);
+        assertEq(factory.pledgesBy(team, 1, 5)[0], address(pledge));
+        assertEq(factory.pledgesBy(team, 2, 5).length, 0);
+        assertEq(factory.pledgeCountBy(team), 2);
+        assertEq(factory.pledgeCountBy(address(nft)), 0);
+    }
+
+    /// Third review, finding 6c. Blur credits royalties on accepted bids to a pool that only the holder can
+    /// take them out of. A pledge could not, so they were stuck in it for good.
+    function test_unwrap_fetchesWhatAMarketplaceHoldsForThePledge() public {
+        MarketPool pool = new MarketPool();
+        pool.depositFor{value: 2 ether}(address(pledge));
+        vm.prank(carol); // anyone
+        pledge.unwrap(IWETH(address(pool)));
+        assertEq(pool.balanceOf(address(pledge)), 0);
+        (uint256 floorPart, uint256 projectPart) = pledge.pending();
+        assertEq(floorPart, 1 ether); // income like any other
+        assertEq(projectPart, 1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 1 ether);
+        assertEq(team.balance, 1 ether);
+
+        // for wrapped ETH it does what `flush` does first
+        _sendWrapped(1 ether);
+        pledge.unwrap(IWETH(address(weth)));
+        assertEq(address(pledge).balance, 1 ether);
+        assertEq(weth.balanceOf(address(pledge)), 0);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 1.5 ether);
+    }
+
+    /// Whatever contract is named as the wrapper, being called by the pledge gives it no power over it.
+    function test_unwrap_givesAHostileContractNothing() public {
+        _send(3 ether);
+        HostileWrapper wrapper = new HostileWrapper(pledge);
+        pledge.unwrap(IWETH(address(wrapper)));
+        assertEq(wrapper.refused(), 6);
+        assertEq(address(pledge).balance, 3 ether);
+        assertEq(pledge.project(), team);
+        assertEq(pledge.pledgeBps(), 5_000);
+        assertEq(pledge.lockedUntil(), 0);
+        vm.expectRevert(); // an account without code is refused too
+        pledge.unwrap(IWETH(makeAddr("nothing here")));
     }
 
     /// FloorGuard's own marketplace pays ERC-2981 royalties with a gas limit; a pledge fits in it.

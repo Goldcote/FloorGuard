@@ -8,9 +8,10 @@
 #   1. creates a multisig (a Safe, two signatures out of three) that will own the protocol
 #   2. creates and funds a Chainlink VRF subscription
 #   3. deploys the core behind a two-day timelock, with script/Deploy.s.sol
-#   4. shows that a deployer who left a permission behind is found out before anyone accepts
+#   4. shows that a deployer who left a permission behind, or who hands over a file that hides something, is
+#      found out before anyone accepts
 #   5. has the multisig sign the two steps that script/AcceptOwnership.s.sol prepares, two days apart
-#   6. checks the result with script/CheckDeployment.s.sol
+#   6. checks the result with script/CheckDeployment.s.sol, which every launch has to do before money goes in
 #   7. opens a real collection's bid as its owner and sells a token into it after the climb
 #
 # Needs foundry and jq.
@@ -40,6 +41,7 @@ COORDINATOR=0xD7f86b4b8Cae7D942340FF628F82735b7a20893a
 ZERO=0x0000000000000000000000000000000000000000
 
 LOG=$(mktemp -d)
+export FOUNDRY_BROADCAST="$LOG/broadcast" # so that nobody takes this record for a real deployment's
 anvil --fork-url "$MAINNET_RPC_URL" --chain-id 1 --port "$PORT" --silent &
 ANVIL=$!
 cleanup() {
@@ -52,13 +54,20 @@ for _ in $(seq 60); do cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && bre
 
 say() { printf '\n%s\n' "$*"; }
 call() { cast call --rpc-url "$RPC" "$@"; }
-send() { cast send --rpc-url "$RPC" --private-key "$DEPLOYER_KEY" "$@" >/dev/null; }
+# Cast calls a transaction sent even when it failed on the chain, so look at the receipt. The margin is for
+# deposits: one that is mined a second after its gas was estimated can cost a little more.
+sent() {
+    local receipt
+    receipt=$(cast send --rpc-url "$RPC" --gas-estimate-multiplier 150 --json "$@") || { echo "not sent: $*" >&2; exit 1; }
+    [ "$(jq -r .status <<<"$receipt")" = 0x1 ] || { echo "failed on the chain: $* $receipt" >&2; exit 1; }
+}
+send() { sent --private-key "$DEPLOYER_KEY" "$@"; }
 # a transaction from any account of the copied chain
 as() {
     local from=$1; shift
     cast rpc --rpc-url "$RPC" anvil_impersonateAccount "$from" >/dev/null
     cast rpc --rpc-url "$RPC" anvil_setBalance "$from" 0x8ac7230489e80000 >/dev/null
-    cast send --rpc-url "$RPC" --unlocked --from "$from" "$@" >/dev/null
+    sent --unlocked --from "$from" "$@"
     cast rpc --rpc-url "$RPC" anvil_stopImpersonatingAccount "$from" >/dev/null
 }
 wait_days() { cast rpc --rpc-url "$RPC" evm_increaseTime $(($1 * 86400)) >/dev/null; cast rpc --rpc-url "$RPC" evm_mine >/dev/null; }
@@ -97,27 +106,34 @@ send $COORDINATOR "fundSubscriptionWithNative(uint256)" "$SUB" --value 1ether
 echo "   subscription $SUB"
 
 say "3. The core, behind a two-day timelock"
-export OWNER=$SAFE TIMELOCK_DELAY=172800 VRF_SUB_ID=$SUB
+export OWNER=$SAFE TIMELOCK_DELAY=172800 VRF_SUB_ID=$SUB VAULT_RAFFLE=${VAULT_RAFFLE:-never}
 export VRF_KEY_HASH=0x8077df514608a09f83e4e8d300645594e5d7234665448ba83f51a50f842bd3d9
 script() { forge script "$@" --rpc-url "$RPC" >"$LOG/out" 2>&1 || { [ "${MAY_FAIL:-}" ] && return 1; cat "$LOG/out" >&2; exit 1; }; }
 before=$(cast balance --rpc-url "$RPC" $DEPLOYER)
 if PROFILE=full MAY_FAIL=1 script script/Deploy.s.sol; then echo "the full profile was not refused" >&2; exit 1; fi
 if TIMELOCK_DELAY=0 MAY_FAIL=1 script script/Deploy.s.sol; then echo "a missing timelock was not refused" >&2; exit 1; fi
 if OWNER=$DEPLOYER MAY_FAIL=1 script script/Deploy.s.sol; then echo "a plain key as owner was not refused" >&2; exit 1; fi
-echo "   refused: the full profile, no timelock, a single key as owner"
+if VAULT_RAFFLE= MAY_FAIL=1 script script/Deploy.s.sol; then echo "an open question about the raffle was not refused" >&2; exit 1; fi
+echo "   refused: the full profile, no timelock, a single key as owner, no decision about the raffle"
 script script/Deploy.s.sol --broadcast --private-key $DEPLOYER_KEY --slow
-gas=$(jq '[.receipts[].gasUsed | ltrimstr("0x")] | map(explode | map(if . > 96 then . - 87 else . - 48 end) | reduce .[] as $d (0; . * 16 + $d)) | add' broadcast/Deploy.s.sol/1/run-latest.json)
-echo "   $(jq '.transactions | length' broadcast/Deploy.s.sol/1/run-latest.json) transactions, $gas gas"
+RUN="$FOUNDRY_BROADCAST/Deploy.s.sol/1/run-latest.json"
+gas=$(jq '[.receipts[].gasUsed | ltrimstr("0x")] | map(explode | map(if . > 96 then . - 87 else . - 48 end) | reduce .[] as $d (0; . * 16 + $d)) | add' "$RUN")
+echo "   $(jq '.transactions | length' "$RUN") transactions, $gas gas"
 at() { jq -r ".$1" "$FILE"; }
 ENGINE=$(at buybackEngine) TREASURY=$(at treasury) VAULT=$(at vault) TIMELOCK=$(at timelock) DRAW=$(at vaultRandomness)
 echo "   engine $ENGINE, treasury $TREASURY, vault $VAULT, timelock $TIMELOCK"
 
-say "4. A deployer who leaves a permission behind is found out"
+say "4. A deployer who leaves a permission behind or hides something is found out"
 snapshot=$(cast rpc --rpc-url "$RPC" evm_snapshot | tr -d '"')
 send "$ENGINE" "appointSteward(address,address)" 0x5Af0D9827E0c53E4799BB226655A1de152A425a5 $DEPLOYER
 if STEP=schedule MAY_FAIL=1 script script/AcceptOwnership.s.sol; then echo "it was not noticed" >&2; exit 1; fi
 grep "Unexpected" "$LOG/out"
 cast rpc --rpc-url "$RPC" evm_revert "$snapshot" >/dev/null
+cp "$FILE" "$LOG/file"
+jq '.deployBlock += 5' "$LOG/file" >"$FILE" # so that the first events would not be read
+if STEP=schedule MAY_FAIL=1 script script/AcceptOwnership.s.sol; then echo "a wrong block was not noticed" >&2; exit 1; fi
+grep -o "timelock: not built for this owner alone" "$LOG/out" | head -1 | sed 's/^/  A later block in the file: /'
+cp "$LOG/file" "$FILE"
 
 say "5. The multisig accepts: it signs once to announce it, and once two days later"
 STEP=schedule script script/AcceptOwnership.s.sol
@@ -133,10 +149,14 @@ echo "   accepted; every contract belongs to the timelock"
 say "6. Anyone can check it"
 script script/CheckDeployment.s.sol
 sed -n '/== Logs ==/,$p' "$LOG/out" | sed '1d;/^$/d;s/^/ /'
+grep -q "NO DRAW YET" "$LOG/out" # the step that is easy to forget
+send $COORDINATOR "addConsumer(uint256,address)" "$SUB" "$DRAW"
+script script/CheckDeployment.s.sol
+if grep -q "NO DRAW YET\|NOT READY FOR MONEY" "$LOG/out"; then echo "still something missing" >&2; exit 1; fi
+echo "   The consumer has been added, and a second check finds nothing left to do."
 
 say "7. A real collection: Milady"
 NFT=0x5Af0D9827E0c53E4799BB226655A1de152A425a5
-send $COORDINATOR "addConsumer(uint256,address)" "$SUB" "$DRAW"
 send "$VAULT" "requestUnlockRound()"
 echo "   Chainlink accepted the first daily draw"
 TEAM=$(call "$ENGINE" "collectionOwner(address)(address)" $NFT)

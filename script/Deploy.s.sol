@@ -37,7 +37,9 @@ import {MockWETH} from "../test/mocks/MockWETH.sol";
 ///
 /// The file is written before the transactions are sent, and the deployer keeps its powers until the new
 /// owner accepts. So finish with script/AcceptOwnership.s.sol, which checks the contracts as they are on
-/// the chain, and what the deployer did with them, before it accepts anything.
+/// the chain, and what the deployer did with them, before it accepts anything. Then run
+/// script/CheckDeployment.s.sol, because the deployer can still act until the moment of acceptance, and
+/// put no money in before it is satisfied.
 ///
 /// Environment:
 ///   PROFILE            "core": budgets, floor bids, the vault, pledges and the sweeper. "full": also the
@@ -47,6 +49,11 @@ import {MockWETH} from "../test/mocks/MockWETH.sol";
 ///   TIMELOCK_DELAY     in seconds. An OpenZeppelin TimelockController with OWNER as its only proposer
 ///                      and executor becomes the owner of every contract, so each owner action waits out
 ///                      the delay in public first.
+///   VAULT_RAFFLE       "never": the vault gives up having a raffle, for good. NFTs then leave it only by
+///                      public auction, whoever the owner is, and raffles and the players' share can never
+///                      be added to this deployment. "later": the owner can still name a raffle, once, and
+///                      so decide where prizes go. Has to be chosen on a real network; on others the
+///                      default is later. The full profile brings its own raffle.
 ///   GUARDIAN           may lower or pause a bid at once, never raise one (default: OWNER)
 ///   VRF_KEY_HASH, VRF_SUB_ID   Chainlink VRF v2.5, required on public networks. On a local chain (31337)
 ///                      a mock provider is deployed instead.
@@ -56,6 +63,7 @@ contract Deploy is DeploymentBase {
         bool real = isRealNetwork(block.chainid);
         bool local = block.chainid == LOCAL;
         bool full = isFullProfile(vm.envOr("PROFILE", string(real ? "core" : "full")));
+        bool noRaffle = givesUpRaffle(vm.envOr("VAULT_RAFFLE", string("")), real, full);
         uint256 timelockDelay = vm.envOr("TIMELOCK_DELAY", uint256(0));
 
         vm.startBroadcast();
@@ -74,15 +82,23 @@ contract Deploy is DeploymentBase {
         if (timelockDelay != 0) {
             address[] memory controllers = new address[](1);
             controllers[0] = d.governor;
-            d.timelock = address(new TimelockController(timelockDelay, controllers, controllers, address(0)));
+            d.timelockDelay = timelockDelay;
+            // at an address that proves these arguments, see `timelockAddress`
+            d.timelock = address(
+                new TimelockController{salt: bytes32(d.deployBlock)}(
+                    timelockDelay, controllers, controllers, address(0)
+                )
+            );
             owner = d.timelock;
         }
         _core(d, deployer, owner);
+        if (noRaffle) d.vault.renounceRaffle();
         if (full) _modules(d, deployer, owner);
         if (owner != deployer) _handOver(d, deployer, owner);
         vm.stopBroadcast();
 
         check(d, owner);
+        checkCode(d, owner);
         if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) {
             _write(d, owner);
             console2.log("Deployment written to", deploymentPath());
@@ -97,6 +113,19 @@ contract Deploy is DeploymentBase {
         bytes32 h = keccak256(bytes(profile));
         require(h == keccak256("core") || h == keccak256("full"), "PROFILE must be core or full");
         return h == keccak256("full");
+    }
+
+    /// @notice Whether the vault gives up having a raffle. It cannot be undone either way, so on a real
+    ///         network there is no default.
+    function givesUpRaffle(string memory choice, bool real, bool full) public pure returns (bool) {
+        if (bytes(choice).length == 0) {
+            require(!real, "real network: VAULT_RAFFLE must be never or later");
+            return false;
+        }
+        bytes32 h = keccak256(bytes(choice));
+        require(h == keccak256("never") || h == keccak256("later"), "VAULT_RAFFLE must be never or later");
+        require(!full || h == keccak256("later"), "PROFILE full has a raffle: VAULT_RAFFLE cannot be never");
+        return h == keccak256("never");
     }
 
     function checkSafety(
@@ -117,7 +146,7 @@ contract Deploy is DeploymentBase {
     // ------------------------------------------------------------------ deployment
 
     /// @dev What the floor needs: budgets, the bid, the vault with its daily draw, pledges, the sweeper. No
-    ///      raffle, so the only way an NFT leaves the vault is a public auction.
+    ///      raffle, so until the owner names one, public auctions are the only way out of the vault.
     function _core(Deployment memory d, address deployer, address owner) private {
         d.treasury = new Treasury(deployer);
         d.salesOracle = new SalesFloorOracle(deployer);
@@ -183,15 +212,8 @@ contract Deploy is DeploymentBase {
 
     function _weth() private returns (address weth) {
         if (block.chainid == LOCAL) return address(new MockWETH());
-        if (block.chainid == ETHEREUM) {
-            weth = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
-        } else if (block.chainid == SEPOLIA) {
-            weth = 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14;
-        } else if (block.chainid == BASE || block.chainid == BASE_SEPOLIA || block.chainid == 10) {
-            weth = 0x4200000000000000000000000000000000000006;
-        } else {
-            weth = vm.envAddress("WETH");
-        }
+        weth = officialWeth(block.chainid);
+        if (weth == address(0)) weth = vm.envAddress("WETH");
         require(weth.code.length != 0, "no WETH at that address");
     }
 

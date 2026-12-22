@@ -618,14 +618,18 @@ contract SystemHandler is Test {
     }
 
     function _lower(address c, uint256 s3) private bidDoesNotJump(c) {
-        (uint128 base, uint128 cap,,,,, bool active) = engine.bids(c);
+        (uint128 base, uint128 cap,,,,,) = engine.bids(c);
         if (base == 0) return;
-        vm.prank(gov);
-        try engine.lowerBid(
-            c, uint128(bound(s3 >> 8, engine.MIN_PRICE(), base)), cap, active && s3 % 4 != 0
-        ) {
+        vm.startPrank(gov);
+        if (s3 % 4 == 0) {
+            engine.pauseBid(c);
+            _hit("engine.pauseBid");
+        } else {
+            // sometimes above what stands: the lower of the two counts, and it never fails
+            engine.lowerBid(c, uint128(bound(s3 >> 8, engine.MIN_PRICE(), cap)), cap);
             _hit("engine.lowerBid");
-        } catch {}
+        }
+        vm.stopPrank();
     }
 
     function engAdmin(uint256 s1, uint256 s2, uint256 s3) external step {

@@ -77,6 +77,12 @@ interface ISeaport {
     ) external payable returns (bool);
 }
 
+interface IBlurPool {
+    function deposit() external payable;
+    function balanceOf(address account) external view returns (uint256);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
 /// @dev The transfer rulebook most royalty-enforcing collections use (Limit Break's validator).
 interface ITransferValidator {
     function getCollectionSecurityPolicy(address collection)
@@ -110,6 +116,10 @@ interface ISubscriptions {
 ///         unless an endpoint is given:
 ///
 ///             MAINNET_RPC_URL=<url> forge test --match-path test/fork/Mainnet.t.sol -vv
+///
+///         With MAINNET_FORK_BLOCK=<number> as well, the copy is of that block instead of the newest: the same
+///         result every time, and Forge keeps what it downloads. Free endpoints refuse the six tests at
+///         once ("over rate limit"); add --threads 1 and run it again until they are all in the cache.
 contract MainnetForkTest is Test {
     ISeaport internal constant SEAPORT = ISeaport(0x0000000000000068F116a894984e2DB1123eB395);
     address internal constant CONDUIT = 0x1E0049783F008A0085193E00003D00cd54003c71;
@@ -140,7 +150,9 @@ contract MainnetForkTest is Test {
             vm.skip(true);
             return;
         }
-        vm.createSelectFork(url);
+        uint256 atBlock = vm.envOr("MAINNET_FORK_BLOCK", uint256(0));
+        if (atBlock == 0) vm.createSelectFork(url);
+        else vm.createSelectFork(url, atBlock);
         vm.startPrank(gov);
         treasury = new Treasury(gov);
         SalesFloorOracle oracle = new SalesFloorOracle(gov);
@@ -215,6 +227,29 @@ contract MainnetForkTest is Test {
         assertTrue(ok);
         pledge.flush();
         assertEq(treasury.budgetOf(MILADY), 0.5 ether);
+    }
+
+    /// Blur's exchange pays royalties on accepted bids inside Blur's own pool, which only the holder can take
+    /// ETH out of, and which has no `transfer`. For Milady that was 0.09 ETH in one transaction of June 2024.
+    function test_royaltyPaidInsideBlursPool() public {
+        IBlurPool pool = IBlurPool(0x0000000000A39bb272e79075ade125fd351887Ac);
+        address exchange = 0xb2ecfE4E4D61f8790bbb9DE2D1259B9e2410CEA5;
+        address project = _steward(MILADY);
+        vm.prank(project);
+        FloorPledge pledge = factory.create(MILADY, 10_000, 0);
+        address bidder = makeAddr("bidder");
+        vm.deal(bidder, 1 ether);
+        vm.prank(bidder);
+        pool.deposit{value: 1 ether}();
+        vm.prank(exchange);
+        pool.transferFrom(bidder, address(pledge), 1 ether);
+
+        pledge.flush();
+        assertEq(treasury.budgetOf(MILADY), 0); // it is not here yet
+        pledge.unwrap(IWETH(address(pool)));
+        pledge.flush();
+        assertEq(pool.balanceOf(address(pledge)), 0);
+        assertEq(treasury.budgetOf(MILADY), 1 ether);
     }
 
     /// A collection that enforces royalties stops the engine from pulling a token, so `sell` cannot

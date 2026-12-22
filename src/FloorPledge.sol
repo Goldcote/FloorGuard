@@ -149,6 +149,13 @@ contract FloorPledge is ReentrancyGuard {
         }
     }
 
+    /// @notice Fetch earnings that a marketplace holds for this address in a wrapper of its own instead of
+    ///         sending them, as Blur's pool does for accepted bids. Anyone may call. What arrives is income
+    ///         like any other and is split by the next `flush`.
+    function unwrap(IWETH wrapper) external nonReentrant {
+        wrapper.withdraw(wrapper.balanceOf(address(this)));
+    }
+
     // ------------------------------------------------------------------ the pledge
 
     /// @notice Set the pledge. A higher one applies at once, a lower one can be announced once

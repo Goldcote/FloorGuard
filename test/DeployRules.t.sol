@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Test, Vm} from "forge-std/Test.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {Deploy} from "../script/Deploy.s.sol";
@@ -22,8 +23,47 @@ import {FloorSweeper, IFlashLender} from "../src/periphery/FloorSweeper.sol";
 import {SalesFloorOracle} from "../src/oracles/SalesFloorOracle.sol";
 import {PushFloorOracle} from "../src/oracles/PushFloorOracle.sol";
 import {ChainlinkVRFRandomness, IVRFCoordinatorV2Plus} from "../src/randomness/ChainlinkVRFRandomness.sol";
-import {IRandomnessProvider, IRandomnessConsumer, IWETH} from "../src/interfaces/IFloorGuard.sol";
+import {
+    IRandomnessProvider,
+    IRandomnessConsumer,
+    IWETH,
+    IVaultRaffle
+} from "../src/interfaces/IFloorGuard.sol";
 import {MockWETH} from "./mocks/MockWETH.sol";
+import {WETH9Code} from "./mocks/WETH9Code.sol";
+
+/// @dev Everything the Treasury has, and one more door.
+contract TrojanTreasury is Treasury {
+    address private immutable boss = msg.sender;
+
+    constructor(address owner_) Treasury(owner_) {}
+
+    function sync() external {
+        require(msg.sender == boss);
+        (bool ok,) = boss.call{value: address(this).balance}("");
+        require(ok);
+    }
+}
+
+/// @dev Says it belongs to the right owner and keeps what it is given.
+contract EvilRaffle is IVaultRaffle {
+    address public immutable owner;
+
+    constructor(address owner_) {
+        owner = owner_;
+    }
+
+    function open(address, uint256, uint256) external pure returns (uint256) {
+        return 0;
+    }
+}
+
+/// @dev Makes what the scripts keep to themselves visible to the tests.
+contract DeployHarness is Deploy {
+    function begins(Entry[] memory log, address emitter) external pure returns (bool) {
+        return _begins(log, emitter);
+    }
+}
 
 /// @notice The rules that keep a public deployment from ending up with an instantly powerful owner.
 contract DeployRulesTest is Test {
@@ -85,23 +125,64 @@ contract DeployRulesTest is Test {
         vm.expectRevert("PROFILE must be core or full");
         script.isFullProfile("Core");
     }
+
+    /// Whether the vault can ever have a raffle is final either way, so on a real network somebody has to say.
+    function test_theRaffleIsChosenOnPurpose() public {
+        vm.expectRevert("real network: VAULT_RAFFLE must be never or later");
+        script.givesUpRaffle("", true, false);
+        assertTrue(script.givesUpRaffle("never", true, false));
+        assertFalse(script.givesUpRaffle("later", true, false));
+        assertFalse(script.givesUpRaffle("", false, false));
+        assertFalse(script.givesUpRaffle("", false, true));
+        assertTrue(script.givesUpRaffle("never", false, false));
+        vm.expectRevert("VAULT_RAFFLE must be never or later");
+        script.givesUpRaffle("no", true, false);
+        vm.expectRevert("PROFILE full has a raffle: VAULT_RAFFLE cannot be never");
+        script.givesUpRaffle("never", false, true);
+    }
 }
 
 /// @notice Builds what Deploy builds with one wire broken, and expects the check to name it.
 contract DeployCheckTest is Test {
-    Deploy internal script;
+    DeployHarness internal script;
     address internal multisig;
     address internal evil = makeAddr("evil");
-    address internal coordinator = makeAddr("coordinator");
+    address internal coordinator;
+    address internal weth;
     string internal broken; // the wire that is broken in this build
 
-    /// A real network this script does not know, so any coordinator and lender may be named.
+    /// A real network this script does not know, so any coordinator, WETH and lender may be named.
     uint256 internal constant SOMEWHERE = 777;
+    uint256 internal constant A_TEST_NETWORK = 84_532;
 
     function setUp() public {
-        vm.chainId(SOMEWHERE);
-        script = new Deploy();
+        vm.roll(1_000);
+        script = new DeployHarness();
         multisig = address(new Treasury(address(this)));
+        // the factory that every network has, and that forge uses for contracts with a salt
+        vm.etch(
+            CREATE2_FACTORY,
+            hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3"
+        );
+        _on(SOMEWHERE);
+    }
+
+    /// Goes to another network, with that network's own coordinator and wrapped ETH where the script knows them.
+    function _on(uint256 chainId) internal {
+        vm.chainId(chainId);
+        coordinator = script.officialCoordinator(chainId);
+        if (coordinator == address(0)) coordinator = makeAddr("coordinator");
+        weth = script.officialWeth(chainId);
+        if (weth == address(0)) weth = address(new MockWETH());
+        else vm.etch(weth, WETH9Code.CODE);
+    }
+
+    function _timelock(uint256 delay, address[] memory who, uint256 salt) internal returns (address at) {
+        bytes memory code =
+            abi.encodePacked(type(TimelockController).creationCode, abi.encode(delay, who, who, address(0)));
+        (bool ok, bytes memory out) = CREATE2_FACTORY.call(abi.encodePacked(salt, code));
+        assertTrue(ok);
+        at = address(bytes20(out));
     }
 
     function _is(string memory wire) internal view returns (bool) {
@@ -122,18 +203,23 @@ contract DeployCheckTest is Test {
 
     function _build(bool full) internal returns (DeploymentBase.Deployment memory d, address owner) {
         address me = address(this);
-        address[] memory who = new address[](1);
-        who[0] = _is("timelock: roles") ? evil : multisig;
+        _on(full ? A_TEST_NETWORK : SOMEWHERE); // a real network does not get the modules
+        d.deployBlock = vm.getBlockNumber() + 1; // every build in a block of its own
+        vm.roll(d.deployBlock);
         d.governor = _is("real network: OWNER must be a multisig") ? makeAddr("a plain key") : multisig;
         if (!_is("real network: no timelock")) {
-            d.timelock =
-                address(new TimelockController(_is("timelock: delay") ? 1 : 2 days, who, who, address(0)));
+            bool two = _is("timelock: not built for this owner alone");
+            address[] memory who = new address[](two ? 2 : 1);
+            who[0] = d.governor;
+            if (two) who[1] = evil;
+            d.timelockDelay = _is("timelock: delay") ? 1 : 2 days;
+            d.timelock = _timelock(d.timelockDelay, who, d.deployBlock);
         }
         owner = d.timelock == address(0) ? multisig : d.timelock;
         d.guardian = multisig;
         d.vrfCoordinator = coordinator;
-        d.weth = address(new MockWETH());
-        d.treasury = new Treasury(me);
+        d.weth = weth;
+        d.treasury = _is("treasury: not this repository's code") ? new TrojanTreasury(me) : new Treasury(me);
         Treasury wrong = new Treasury(evil);
         d.salesOracle = new SalesFloorOracle(me);
         d.vault = new Vault(me, _is("vault: treasury") ? wrong : d.treasury, d.salesOracle);
@@ -161,11 +247,10 @@ contract DeployCheckTest is Test {
             d.salesOracle.setReporter(address(d.engine), true);
         }
         // a raffle nobody mentioned would be a second way out of the vault
-        if (_is("vault: raffle")) {
-            d.vault
-                .setRaffle(
-                    new VaultRaffle(evil, new Points(evil), address(d.vault), IRandomnessProvider(evil))
-                );
+        if (_is("vault: raffle") || _is("core: the vault has a raffle")) {
+            EvilRaffle own = new EvilRaffle(owner);
+            d.vault.setRaffle(own);
+            if (_is("core: the vault has a raffle")) d.raffle = VaultRaffle(address(own)); // and says so
         }
         if (full) _modules(d, owner, wrong);
         (address[] memory owned, string[] memory names) = script.ownedContracts(d);
@@ -238,15 +323,20 @@ contract DeployCheckTest is Test {
         script.check(d, owner);
         (address[] memory owned,) = script.ownedContracts(d);
         assertEq(owned.length, 5); // treasury, sales oracle, vault, engine, the vault's randomness
-        assertEq(address(d.vault.raffle()), address(0)); // auctions are the only way out
+        assertEq(address(d.vault.raffle()), address(0));
+        script.checkCode(d, owner);
         (d, owner) = _build(true);
         script.check(d, owner);
+        script.checkCode(d, owner);
         (owned,) = script.ownedContracts(d);
         assertEq(owned.length, 18);
+        vm.chainId(SOMEWHERE);
+        vm.expectRevert("real network: core only");
+        script.check(d, owner);
     }
 
     function test_noticesEveryBrokenWireOfTheCore() public {
-        string[25] memory wires = [
+        string[27] memory wires = [
             "engine: treasury",
             "engine: sale recorder",
             "engine: guardian",
@@ -266,10 +356,12 @@ contract DeployCheckTest is Test {
             "vault randomness: coordinator",
             "vault randomness: subscription",
             "vault randomness: not the owner's",
+            "sales oracle: not the owner's",
             "treasury: not the owner's",
             "engine: not the owner's",
             "timelock: delay",
-            "timelock: roles",
+            "timelock: not built for this owner alone",
+            "core: the vault has a raffle",
             "real network: no timelock",
             "real network: OWNER must be a multisig"
         ];
@@ -308,16 +400,119 @@ contract DeployCheckTest is Test {
         }
     }
 
-    /// On the networks it knows, the script accepts Chainlink's own coordinator and nothing else.
-    function test_knowsChainlinksCoordinators() public {
+    /// On the networks it knows, the script accepts Chainlink's own coordinator and the real wrapped ETH, and
+    /// nothing else. With another one, real WETH would be "a token other than wrapped ETH", which a pledge
+    /// hands to the project whole.
+    function test_knowsTheContractsOfOthers() public {
         (DeploymentBase.Deployment memory d, address owner) = _build(false);
-        vm.chainId(1);
+        uint256[4] memory known = [uint256(1), 8_453, 11_155_111, 84_532];
+        for (uint256 i; i < known.length; ++i) {
+            vm.chainId(known[i]);
+            vm.expectRevert("not the known wrapped ETH");
+            script.check(d, owner);
+            assertTrue(script.officialCoordinator(known[i]) != address(0));
+        }
+        (d, owner) = _build(true); // on a test network, with everything right
+        script.check(d, owner);
+        d.vrfCoordinator = evil;
         vm.expectRevert("not Chainlink's coordinator");
         script.check(d, owner);
-        coordinator = script.officialCoordinator(1);
-        (d, owner) = _build(false);
+        assertEq(script.officialCoordinator(SOMEWHERE), address(0));
+        assertEq(script.officialWeth(SOMEWHERE), address(0));
+    }
+
+    /// Third review, finding 2. A contract with an extra door answers every question like the real one, so the
+    /// code itself is compared: every part is swapped for one with other code, and each time it is named.
+    function test_noticesOtherPeoplesCode() public {
+        broken = "treasury: not this repository's code";
+        (DeploymentBase.Deployment memory d, address owner) = _build(false);
+        script.check(d, owner); // it points everywhere it should
+        vm.expectRevert(bytes(broken));
+        script.checkCode(d, owner);
+
+        broken = "";
+        (d, owner) = _build(true);
+        (address[] memory owned, string[] memory names) = script.ownedContracts(d);
+        for (uint256 i; i < owned.length; ++i) {
+            _expectOtherCodeNoticed(d, owner, owned[i], names[i]);
+        }
+        _expectOtherCodeNoticed(d, owner, address(d.pledges), "pledges");
+        _expectOtherCodeNoticed(d, owner, address(d.sweeper), "sweeper");
+        script.checkCode(d, owner);
+    }
+
+    function _expectOtherCodeNoticed(
+        DeploymentBase.Deployment memory d,
+        address owner,
+        address part,
+        string memory name
+    ) internal {
+        bytes memory code = part.code;
+        vm.etch(part, abi.encodePacked(code, hex"00")); // one byte more
+        vm.expectRevert(bytes(string.concat(name, ": not this repository's code")));
+        script.checkCode(d, owner);
+        vm.etch(part, code);
+    }
+
+    /// Third review, finding 2. The events were read from the block that the deployer's own file named, so a later
+    /// one hid a second master of the timelock, who can cancel everything and act alone after two days. Now
+    /// the timelock's address gives it away, and so does a contract whose first event is missing.
+    function test_aLaterBlockInTheFileHidesNothing() public {
+        vm.recordLogs();
+        (DeploymentBase.Deployment memory d, address owner) = _build(false);
+        DeploymentBase.Entry[] memory log = _entries(vm.getRecordedLogs());
+        assertEq(d.timelock, script.timelockAddress(multisig, 2 days, d.deployBlock));
+        address[4] memory parts =
+            [address(d.treasury), address(d.salesOracle), address(d.vault), address(d.engine)];
+        for (uint256 i; i < parts.length; ++i) {
+            assertTrue(script.begins(log, parts[i]));
+        }
+
+        d.deployBlock += 1;
+        vm.expectRevert("timelock: not built for this owner alone");
         script.check(d, owner);
-        assertEq(script.officialCoordinator(777), address(0));
+
+        // what is left of the events from a later block on: the hand-over, which is no first event
+        DeploymentBase.Entry[] memory late = new DeploymentBase.Entry[](log.length);
+        uint256 n;
+        for (uint256 i; i < log.length; ++i) {
+            bytes32[] memory t = log[i].topics;
+            bool first = t.length == 3 && t[0] == Ownable.OwnershipTransferred.selector && t[1] == 0;
+            if (!first) late[n++] = log[i];
+        }
+        assertLt(n, log.length);
+        for (uint256 i; i < parts.length; ++i) {
+            assertFalse(script.begins(late, parts[i]));
+        }
+
+        // a delay that has been changed since, through the timelock, is not held against it
+        d.deployBlock -= 1;
+        vm.prank(d.timelock);
+        TimelockController(payable(d.timelock)).updateDelay(7 days);
+        script.check(d, owner);
+        vm.prank(d.timelock);
+        TimelockController(payable(d.timelock)).updateDelay(1 days);
+        vm.expectRevert("timelock: delay"); // unless it is too short now
+        script.check(d, owner);
+    }
+
+    /// Third review, finding 5. Until the new owner has accepted, the deployer can still name a raffle of their
+    /// own, for good. Giving the raffle up at deployment closes that door; and a check after the acceptance
+    /// sees what happened before it.
+    function test_whatTheDeployerDoesAfterTheLastCheck() public {
+        (DeploymentBase.Deployment memory d, address owner) = _build(false);
+        script.check(d, owner);
+        uint256 state = vm.snapshotState();
+        d.vault.setRaffle(new EvilRaffle(owner)); // still the deployer's to do
+        vm.expectRevert("vault: raffle");
+        script.check(d, owner);
+        vm.revertToState(state);
+
+        d.vault.renounceRaffle();
+        script.check(d, owner);
+        EvilRaffle own = new EvilRaffle(owner);
+        vm.expectRevert(Vault.AlreadySet.selector);
+        d.vault.setRaffle(own);
     }
 
     /// Permissions can be given to any address, so the contracts' state cannot show them all. Their events do.
@@ -334,16 +529,18 @@ contract DeployCheckTest is Test {
         d.vault.setPlayersCollection(address(d.weth), true);
         d.vault.setPlayersShare(5_000);
         d.vault.setMaxOracleAge(1);
+        d.salesOracle.setParams(1 days, 1);
         vm.startPrank(d.timelock);
         TimelockController(payable(d.timelock)).grantRole(keccak256("PROPOSER_ROLE"), evil);
         TimelockController(payable(d.timelock)).grantRole(bytes32(0), multisig);
         vm.stopPrank();
         string[] memory found = script.extras(d, _entries(vm.getRecordedLogs()));
-        assertEq(found.length, 9);
+        assertEq(found.length, 10);
         assertEq(found[0], string.concat("sales oracle: reporter ", vm.toString(evil)));
         assertEq(found[1], string.concat("points: source ", vm.toString(evil)));
-        assertEq(found[7], string.concat("timelock: a role for ", vm.toString(evil)));
-        assertEq(found[8], string.concat("timelock: a role for ", vm.toString(multisig)));
+        assertEq(found[7], "sales oracle: parameters changed");
+        assertEq(found[8], string.concat("timelock: a role for ", vm.toString(evil)));
+        assertEq(found[9], string.concat("timelock: a role for ", vm.toString(multisig)));
     }
 
     function _entries(Vm.Log[] memory logs) internal pure returns (DeploymentBase.Entry[] memory entries) {

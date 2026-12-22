@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {ERC721Enumerable} from "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol";
 import {ERC2981} from "@openzeppelin/contracts/token/common/ERC2981.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
@@ -9,14 +10,14 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
 /// @title TestCollection
 /// @notice A free collection for trying FloorGuard on a test network. Anyone can mint a few and sell
-///         them into the bid. It has no value and is never deployed on a real network.
-contract TestCollection is ERC721, ERC2981, Ownable {
+///         them into the bid. It has no value and is never deployed on a real network. It can list a
+///         holder's tiles (ERC721Enumerable), so the app shows them instead of asking for a number.
+contract TestCollection is ERC721Enumerable, ERC2981, Ownable {
     using Strings for uint256;
 
     uint256 public constant MAX_PER_WALLET = 10;
     uint256 public constant MAX_PER_MINT = 5;
 
-    uint256 public totalSupply;
     mapping(address => uint256) public mintedBy;
 
     error MintLimit();
@@ -29,8 +30,7 @@ contract TestCollection is ERC721, ERC2981, Ownable {
             revert MintLimit();
         }
         mintedBy[msg.sender] += amount;
-        uint256 next = totalSupply;
-        totalSupply = next + amount;
+        uint256 next = totalSupply(); // tiles are never burned, so the supply is the last number given
         for (uint256 i = 1; i <= amount; ++i) {
             _mint(msg.sender, next + i);
         }
@@ -68,7 +68,7 @@ contract TestCollection is ERC721, ERC2981, Ownable {
         return string.concat("data:application/json;base64,", Base64.encode(bytes(json)));
     }
 
-    function supportsInterface(bytes4 id) public view override(ERC721, ERC2981) returns (bool) {
+    function supportsInterface(bytes4 id) public view override(ERC721Enumerable, ERC2981) returns (bool) {
         return super.supportsInterface(id);
     }
 }

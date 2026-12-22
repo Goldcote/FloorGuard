@@ -12,9 +12,8 @@ contract FloorPledgeFactory {
     IWETH public immutable weth;
 
     mapping(address => bool) public isPledge;
-    /// @notice How many pledges an account has created.
-    mapping(address creator => uint256) public createdBy;
     mapping(address collection => address[]) private _pledgesOf;
+    mapping(address creator => address[]) private _pledgesBy;
 
     event PledgeCreated(
         address indexed collection,
@@ -43,25 +42,46 @@ contract FloorPledgeFactory {
         returns (FloorPledge pledge)
     {
         if (collection.code.length == 0) revert NotAContract();
-        bytes32 salt = keccak256(abi.encode(msg.sender, createdBy[msg.sender]++));
+        bytes32 salt = keccak256(abi.encode(msg.sender, _pledgesBy[msg.sender].length));
         pledge = new FloorPledge{salt: salt}(treasury, weth, collection, msg.sender, pledgeBps, lockedUntil);
         isPledge[address(pledge)] = true;
         _pledgesOf[collection].push(address(pledge));
+        _pledgesBy[msg.sender].push(address(pledge));
         emit PledgeCreated(collection, msg.sender, address(pledge), pledgeBps, lockedUntil);
     }
 
+    /// @notice How many pledges there are to a collection.
     function pledgeCountOf(address collection) external view returns (uint256) {
         return _pledgesOf[collection].length;
     }
 
     /// @notice Up to `max` pledges to a collection, newest first, skipping the `skip` newest. In parts,
-    ///         because anyone can add to the list.
+    ///         because anyone can add to the list. To find a project's own pledge among them, use
+    ///         `pledgesBy`: nobody else can add to that list.
     function pledgesOf(address collection, uint256 skip, uint256 max)
         external
         view
+        returns (address[] memory)
+    {
+        return _newest(_pledgesOf[collection], skip, max);
+    }
+
+    /// @notice How many pledges an account has created, to any collection.
+    function pledgeCountBy(address creator) external view returns (uint256) {
+        return _pledgesBy[creator].length;
+    }
+
+    /// @notice Up to `max` pledges an account has created, to any collection, newest first, skipping the
+    ///         `skip` newest. Who controls one now may be somebody else: that is its `project()`.
+    function pledgesBy(address creator, uint256 skip, uint256 max) external view returns (address[] memory) {
+        return _newest(_pledgesBy[creator], skip, max);
+    }
+
+    function _newest(address[] storage all, uint256 skip, uint256 max)
+        private
+        view
         returns (address[] memory pledges)
     {
-        address[] storage all = _pledgesOf[collection];
         uint256 left = all.length > skip ? all.length - skip : 0;
         pledges = new address[](left < max ? left : max);
         for (uint256 i; i < pledges.length; ++i) {

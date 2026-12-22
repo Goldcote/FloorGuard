@@ -32,9 +32,9 @@ import {
 ///
 ///         An NFT leaves the Vault in one of two ways. It is sold in a public auction, announced a day
 ///         ahead, that opens at 16 times what it cost or more and falls in the open. Or it goes to the
-///         raffle, once there is one. The engine and the raffle are set once, for good. Until a raffle is
-///         set, auctions are the only way out; from then on, whoever decides who earns points in it also
-///         decides who can win.
+///         raffle, if there is one: whoever decides who earns points in it also decides who can win. The
+///         engine and the raffle are set once, for good. The owner can also give up naming a raffle, for
+///         good; then auctions are the only way out, and nobody can change that.
 contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     enum Status {
         None,
@@ -134,6 +134,8 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     IFloorOracle public oracle;
     /// @notice Where prizes go. Set once.
     IVaultRaffle public raffle;
+    /// @notice True once the owner has given up naming a raffle. NFTs then leave only by public auction.
+    bool public raffleRenounced;
     /// @notice The highest reserve that can be set. Sixteen times it still fits an auction's price.
     uint256 public constant MAX_MIN_RESERVE = type(uint128).max / AUCTION_START_MULTIPLE;
     /// @notice Oracle prices older than this are rejected.
@@ -206,6 +208,7 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     event EngineSet(address engine);
     event OracleSet(address oracle);
     event RaffleSet(address raffle);
+    event RaffleRenounced();
     event MaxOracleAgeSet(uint256 maxOracleAge);
     event MinReserveSet(address indexed collection, uint256 minReserve);
     event FloorSampled(address indexed collection, uint256 price);
@@ -652,12 +655,20 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
         emit OracleSet(address(oracle_));
     }
 
-    /// @notice Name the raffle that hands out prizes. Works once, so NFTs can never be sent elsewhere.
+    /// @notice Name the raffle that hands out prizes. Works once, and never after `renounceRaffle`. Prizes go
+    ///         to whatever contract is named here, so an owner who has not named one yet could name their own.
     function setRaffle(IVaultRaffle raffle_) external onlyOwner {
-        if (address(raffle) != address(0)) revert AlreadySet();
+        if (address(raffle) != address(0) || raffleRenounced) revert AlreadySet();
         if (address(raffle_).code.length == 0) revert NotAContract();
         raffle = raffle_;
         emit RaffleSet(address(raffle_));
+    }
+
+    /// @notice Give up naming a raffle, for good. From then on public auctions are the only way out.
+    function renounceRaffle() external onlyOwner {
+        if (address(raffle) != address(0) || raffleRenounced) revert AlreadySet();
+        raffleRenounced = true;
+        emit RaffleRenounced();
     }
 
     /// @notice Set a collection's lowest auction reserve. For its steward and the owner.

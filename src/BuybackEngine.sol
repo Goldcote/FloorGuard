@@ -27,6 +27,10 @@ import {ITreasury, IVault, ISaleRecorder, IStewards} from "./interfaces/IFloorGu
 ///         to every holder before a higher one is, and nobody can shut the others out, let the price rise
 ///         and then sell to themselves.
 ///
+///         The same goes the other way: nobody can dip the bid for a moment to refuse a sale they see
+///         coming. Terms that would lower it on the spot, or make it drop less after the next sale, start
+///         it from `MIN_PRICE` again, exactly like a pause. Whoever turns a seller away gives up the climb.
+///
 ///         The rule needs other sellers. Where one party holds most of a collection, can mint more of it,
 ///         or can stop other people's transfers through the NFT contract, that party can wait for a high
 ///         price and take it. Look at a collection's contract, and at its bid, before putting money
@@ -52,6 +56,9 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
     uint256 public constant MAX_GROWTH_BPS_PER_DAY = 5_000;
     /// @notice The largest drop after a sale. More would only strand a collection's own money.
     uint256 public constant MAX_STEP_DOWN_BPS = 5_000;
+    /// @notice A sale far below the base lowers the base by three steps, but never by more than half before
+    ///         the step itself. So nobody can wipe out a collection's base by giving one token away.
+    uint256 public constant MAX_BASE_DROP_BPS = 5_000;
     uint256 private constant OWNER_CALL_GAS = 50_000;
 
     ITreasury public immutable treasury;
@@ -63,10 +70,10 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
     /// @notice An account the protocol owner named as steward of a collection, next to the NFT
     ///         contract's own owner. For contracts that have no owner, or one that cannot make calls.
     mapping(address collection => address) public appointedSteward;
-    /// @notice Paused through `lowerBid`. Only the protocol owner can let such a bid run again.
+    /// @notice Paused through `pauseBid`. Only the protocol owner can let such a bid run again.
     mapping(address collection => bool) public onHold;
-    /// @notice May lower a collection's prices or pause it, never raise anything. Meant for a fast key that
-    ///         can react to a falling market while the owner sits behind a timelock.
+    /// @notice May lower a collection's prices or pause its bid, never raise anything. Meant for a fast key
+    ///         that can react to a falling market while the owner sits behind a timelock.
     address public guardian;
 
     event BidConfigured(
@@ -87,7 +94,8 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
     event SaleRecorderSet(address saleRecorder);
     event CurveRestarted(address indexed collection);
     event GuardianSet(address guardian);
-    event BidLowered(address indexed collection, uint256 basePrice, uint256 maxPrice, bool active);
+    event BidLowered(address indexed collection, uint256 basePrice, uint256 maxPrice);
+    event BidPaused(address indexed collection);
     event StewardAppointed(address indexed collection, address steward);
 
     error InactiveCollection();
@@ -103,6 +111,13 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
 
     modifier onlySteward(address collection) {
         if (msg.sender != owner() && !isSteward(collection, msg.sender)) revert NotSteward();
+        _;
+    }
+
+    /// @dev For bids that exist: a collection that never opened one has nothing to lower or to pause.
+    modifier onlyGuardian(address collection) {
+        if (msg.sender != guardian && msg.sender != owner()) revert NotGuardian();
+        if (bids[collection].maxPrice == 0) revert InactiveCollection();
         _;
     }
 
@@ -171,11 +186,11 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
         if (price < minPrice) revert BidBelowMinimum(price, minPrice);
 
         // The next round starts one step below this sale. A sale on the way up to the base, or limited by
-        // a thin budget, may be far below that base: it pulls the base down by at most three steps, so the
+        // a thin budget, may be far below that base: it pulls the base down by three steps at most, so the
         // base follows a falling market without one cheap sale collapsing it. The bid itself always goes
         // on from this sale.
-        uint256 drop = 3 * uint256(bid.stepDownBps);
-        uint256 anchor = drop >= BPS ? 0 : uint256(bid.basePrice) * (BPS - drop) / BPS;
+        uint256 drop = Math.min(3 * uint256(bid.stepDownBps), MAX_BASE_DROP_BPS);
+        uint256 anchor = uint256(bid.basePrice) * (BPS - drop) / BPS;
         if (price > anchor) anchor = price;
         bid.basePrice = _atLeastMin(anchor * (BPS - bid.stepDownBps) / BPS);
         bid.fromPrice = _atLeastMin(price * (BPS - bid.stepDownBps) / BPS);
@@ -209,8 +224,9 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
     /// @notice Open a collection's bid, or change it. For the collection's steward and the protocol owner.
     ///         A new bid opens at `MIN_PRICE` and doubles every `DOUBLING_TIME` until it reaches
     ///         `basePrice` or someone sells: 1 ETH takes a little over three days. A higher base is reached
-    ///         the same way, from the standing bid. A lower one applies at once. Pausing and reopening
-    ///         starts from `MIN_PRICE` again.
+    ///         the same way, from the standing bid. The bid starts from `MIN_PRICE` again when it reopens
+    ///         after a pause, when the new base is below the standing bid, and when the new step is smaller
+    ///         than the old one. To change something else, name a base at or above the standing bid.
     /// @param basePrice Up to here the bid climbs fast. Set it near the floor, or a little below.
     /// @param maxPrice The bid never goes above this.
     /// @param growthBpsPerDay The climb above the base, as a share of the base.
@@ -232,37 +248,46 @@ contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGu
             delete onHold[collection];
         }
         Bid storage bid = bids[collection];
-        uint256 standing = currentBid(collection);
+        uint256 standing = stepDownBps < bid.stepDownBps ? 0 : currentBid(collection);
         bid.growthBpsPerDay = growthBpsPerDay;
         bid.stepDownBps = stepDownBps;
-        _restart(bid, standing, basePrice, maxPrice, active);
+        _restart(bid, standing, basePrice, maxPrice);
+        bid.active = active;
         emit BidConfigured(collection, basePrice, maxPrice, growthBpsPerDay, stepDownBps, active);
     }
 
-    /// @notice Guardian or owner: lower a collection's base and maximum price, or pause it. Prices can only
-    ///         go down, and a bid paused here runs again only when the protocol owner says so.
-    function lowerBid(address collection, uint128 basePrice, uint128 maxPrice, bool active) external {
-        if (msg.sender != guardian && msg.sender != owner()) revert NotGuardian();
+    /// @notice Guardian or owner: lower a collection's base and maximum price. Neither ever goes up: of the
+    ///         price given and the one that stands, the lower counts, so a sale or a change that comes first
+    ///         cannot make this fail.
+    function lowerBid(address collection, uint128 basePrice, uint128 maxPrice)
+        external
+        onlyGuardian(collection)
+    {
+        if (basePrice < MIN_PRICE || basePrice > maxPrice) revert InvalidConfig();
         Bid storage bid = bids[collection];
-        if (
-            basePrice < MIN_PRICE || basePrice > maxPrice || basePrice > bid.basePrice
-                || maxPrice > bid.maxPrice || (active && !bid.active)
-        ) revert InvalidConfig();
-        if (!active) onHold[collection] = true;
-        _restart(bid, currentBid(collection), basePrice, maxPrice, active);
-        emit BidLowered(collection, basePrice, maxPrice, active);
+        if (basePrice > bid.basePrice) basePrice = bid.basePrice;
+        if (maxPrice > bid.maxPrice) maxPrice = bid.maxPrice;
+        _restart(bid, currentBid(collection), basePrice, maxPrice);
+        emit BidLowered(collection, basePrice, maxPrice);
     }
 
-    /// @dev The climb goes on from what the bid paid until now, or from the new base if that is lower.
-    function _restart(Bid storage bid, uint256 standing, uint128 basePrice, uint128 maxPrice, bool active)
-        private
-    {
+    /// @notice Guardian or owner: stop a collection's bid. It runs again only when the protocol owner says
+    ///         so. There is no price to get wrong here, so nothing that comes first can make this fail.
+    function pauseBid(address collection) external onlyGuardian(collection) {
+        onHold[collection] = true;
+        bids[collection].active = false;
+        emit BidPaused(collection);
+    }
+
+    /// @dev The climb goes on from what the bid paid until now. If the new base is lower than that, it starts
+    ///      from the bottom: a cut that kept the rest of the climb would let a steward turn away every sale
+    ///      they see coming, at almost no cost, until the price is high enough to sell to themselves.
+    function _restart(Bid storage bid, uint256 standing, uint128 basePrice, uint128 maxPrice) private {
         uint128 from = _atLeastMin(standing);
         bid.basePrice = basePrice;
         bid.maxPrice = maxPrice;
-        bid.fromPrice = from < basePrice ? from : basePrice;
+        bid.fromPrice = from > basePrice ? uint128(MIN_PRICE) : from;
         bid.lastReset = uint40(block.timestamp);
-        bid.active = active;
     }
 
     /// @notice Name a steward for a collection whose own contract has no owner that can act. It does not

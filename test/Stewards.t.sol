@@ -8,6 +8,7 @@ import {Vault} from "../src/Vault.sol";
 import {VaultRaffle} from "../src/VaultRaffle.sol";
 import {IVaultRaffle, IRandomnessProvider} from "../src/interfaces/IFloorGuard.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {MockRestrictedNFT} from "./mocks/MockRestrictedNFT.sol";
 
 /// @dev Claims to have received tokens it never had, to try to reach other people's budgets.
@@ -276,6 +277,63 @@ contract StewardsTest is Base {
         vm.expectRevert(Vault.NotAContract.selector);
         v.setRaffle(IVaultRaffle(alice));
         vm.stopPrank();
+    }
+
+    /// Third review, finding 3. While no raffle is named, the owner could name a contract of their own and
+    /// take NFTs through it, in public and at the weekly pace. An owner can give that up for good; from then
+    /// on NFTs leave only by public auction, whoever the owner is.
+    function test_withoutARaffleForGoodPublicAuctionsAreTheOnlyWayOut() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vault.renounceRaffle();
+        vm.startPrank(gov);
+        vm.expectRevert(Vault.AlreadySet.selector); // too late, there is one
+        vault.renounceRaffle();
+
+        Treasury t = new Treasury(gov);
+        Vault v = new Vault(gov, t, pushOracle);
+        BuybackEngine e = new BuybackEngine(gov, t, v);
+        t.setSpender(address(e));
+        v.setEngine(address(e));
+        assertFalse(v.raffleRenounced());
+        v.renounceRaffle();
+        assertTrue(v.raffleRenounced());
+        vm.expectRevert(Vault.AlreadySet.selector);
+        v.renounceRaffle();
+        vm.expectRevert(Vault.AlreadySet.selector);
+        v.setRaffle(IVaultRaffle(address(raffle)));
+
+        // the owner switches on everything that sends NFTs to a raffle
+        v.setPlayersCollection(address(nft), true);
+        v.setPlayersShare(5_000);
+        vm.deal(gov, 10 ether);
+        t.deposit{value: 10 ether}(address(nft));
+        e.configureBid(address(nft), 1 ether, 1 ether, 0, 0, true);
+        vm.stopPrank();
+        skip(4 days);
+        for (uint256 id = 1; id <= 4; ++id) {
+            nft.mint(alice, id);
+            vm.prank(alice);
+            nft.safeTransferFrom(alice, address(e), id, abi.encode(uint256(1 ether)));
+            assertFalse(v.isPlayersHolding(id)); // nothing is set aside for a raffle that cannot come
+        }
+        vm.startPrank(gov);
+        v.governanceUnlock(1);
+        vm.expectRevert(); // there is nowhere to send it
+        v.sendToRaffle(1);
+        vm.expectRevert(Vault.NotForPlayers.selector);
+        v.releaseToPlayers(1);
+        assertEq(nft.ownerOf(1), address(v));
+
+        v.startAuction(1); // open to everybody, a day ahead, from 16 times what it cost
+        vm.stopPrank();
+        uint256 opening = v.auctionPrice(1);
+        assertGe(opening, 16 ether);
+        skip(1 days);
+        vm.deal(bob, opening);
+        vm.prank(bob);
+        v.buy{value: opening}(1);
+        assertEq(nft.ownerOf(1), bob);
     }
 
     /// Even governance can only let NFTs out at the weekly pace.
