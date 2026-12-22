@@ -144,7 +144,8 @@ contract InvariantsTest is Base {
     }
 
     /// The bid never exceeds the owner's cap.
-    function invariant_bidWithinCap() public view {
+    function invariant_bidWithinCapAndBudget() public view {
         assertLe(engine.currentBid(address(nft)), 5 ether);
+        assertLe(engine.currentBid(address(nft)), treasury.budgetOf(address(nft)));
     }
 }

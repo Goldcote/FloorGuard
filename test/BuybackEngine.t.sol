@@ -265,6 +265,15 @@ contract BuybackEngineTest is Base {
         engine.configureBid(address(nft), 1 ether, 1 ether, 0, 0, true);
     }
 
+    function test_treasury_oneBudgetNeverPaysForAnother() public {
+        uint256 budget = treasury.budgetOf(address(nft));
+        treasury.deposit{value: 100 ether}(makeAddr("another collection"));
+        // the engine never asks for more than the budget, and the Treasury does not rely on that
+        vm.prank(address(engine));
+        vm.expectRevert(abi.encodeWithSelector(Treasury.InsufficientBudget.selector, budget, budget + 1));
+        treasury.spend(address(nft), budget + 1, payable(alice));
+    }
+
     function test_treasury_onlyEngineSpends() public {
         vm.prank(alice);
         vm.expectRevert(Treasury.NotSpender.selector);
