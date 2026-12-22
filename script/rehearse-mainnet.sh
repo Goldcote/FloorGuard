@@ -102,7 +102,7 @@ send $COORDINATOR "createSubscription()"
 # the number depends on the block it is created in, so read it from the event
 SUB=$(cast logs --rpc-url "$RPC" --from-block latest --address $COORDINATOR --json \
     "SubscriptionCreated(uint256 indexed subId, address owner)" | jq -r '.[0].topics[1]' | xargs cast to-dec)
-send $COORDINATOR "fundSubscriptionWithNative(uint256)" "$SUB" --value 1ether
+send $COORDINATOR "fundSubscriptionWithNative(uint256)" "$SUB" --value 0.1ether # too little, see step 6
 echo "   subscription $SUB"
 
 say "3. The core, behind a two-day timelock"
@@ -114,7 +114,8 @@ if PROFILE=full MAY_FAIL=1 script script/Deploy.s.sol; then echo "the full profi
 if TIMELOCK_DELAY=0 MAY_FAIL=1 script script/Deploy.s.sol; then echo "a missing timelock was not refused" >&2; exit 1; fi
 if OWNER=$DEPLOYER MAY_FAIL=1 script script/Deploy.s.sol; then echo "a plain key as owner was not refused" >&2; exit 1; fi
 if VAULT_RAFFLE= MAY_FAIL=1 script script/Deploy.s.sol; then echo "an open question about the raffle was not refused" >&2; exit 1; fi
-echo "   refused: the full profile, no timelock, a single key as owner, no decision about the raffle"
+if VRF_KEY_HASH=${VRF_KEY_HASH%?}8 MAY_FAIL=1 script script/Deploy.s.sol; then echo "a mistyped key hash was not refused" >&2; exit 1; fi
+echo "   refused: the full profile, no timelock, a single key as owner, no decision about the raffle, a mistyped key hash"
 script script/Deploy.s.sol --broadcast --private-key $DEPLOYER_KEY --slow
 RUN="$FOUNDRY_BROADCAST/Deploy.s.sol/1/run-latest.json"
 gas=$(jq '[.receipts[].gasUsed | ltrimstr("0x")] | map(explode | map(if . > 96 then . - 87 else . - 48 end) | reduce .[] as $d (0; . * 16 + $d)) | add' "$RUN")
@@ -149,11 +150,14 @@ echo "   accepted; every contract belongs to the timelock"
 say "6. Anyone can check it"
 script script/CheckDeployment.s.sol
 sed -n '/== Logs ==/,$p' "$LOG/out" | sed '1d;/^$/d;s/^/ /'
-grep -q "NO DRAW YET" "$LOG/out" # the step that is easy to forget
+# the two steps that are easy to forget
+grep -q "NO DRAW YET: its owner still has to add the consumer" "$LOG/out"
+grep -q "NO DRAW YET: Chainlink answers only while it holds that much" "$LOG/out"
 send $COORDINATOR "addConsumer(uint256,address)" "$SUB" "$DRAW"
+send $COORDINATOR "fundSubscriptionWithNative(uint256)" "$SUB" --value 0.15ether
 script script/CheckDeployment.s.sol
 if grep -q "NO DRAW YET\|NOT READY FOR MONEY" "$LOG/out"; then echo "still something missing" >&2; exit 1; fi
-echo "   The consumer has been added, and a second check finds nothing left to do."
+echo "   The consumer is added and the subscription holds enough: a second check finds nothing left to do."
 
 say "7. A real collection: Milady"
 NFT=0x5Af0D9827E0c53E4799BB226655A1de152A425a5

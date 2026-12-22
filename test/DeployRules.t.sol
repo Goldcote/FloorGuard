@@ -142,6 +142,28 @@ contract DeployRulesTest is Test {
     }
 }
 
+/// @notice What Chainlink's coordinator says about gas lanes and prices.
+contract CoordinatorStandIn {
+    uint64 internal maxGas;
+    uint8 internal premium;
+
+    function set(uint64 maxGas_, uint8 premium_) external {
+        (maxGas, premium) = (maxGas_, premium_);
+    }
+
+    function s_provingKeys(bytes32 keyHash) external view returns (bool, uint64) {
+        return keyHash == "key" ? (true, maxGas == 0 ? 200 gwei : maxGas) : (false, 0);
+    }
+
+    function s_config()
+        external
+        view
+        returns (uint16, uint32, bool, uint32, uint32, uint32, uint32, uint8, uint8)
+    {
+        return (3, 2_500_000, false, 172_800, 38_900, 0, 0, premium == 0 ? 24 : premium, 20);
+    }
+}
+
 /// @notice Builds what Deploy builds with one wire broken, and expects the check to name it.
 contract DeployCheckTest is Test {
     DeployHarness internal script;
@@ -172,6 +194,7 @@ contract DeployCheckTest is Test {
         vm.chainId(chainId);
         coordinator = script.officialCoordinator(chainId);
         if (coordinator == address(0)) coordinator = makeAddr("coordinator");
+        vm.etch(coordinator, address(new CoordinatorStandIn()).code);
         weth = script.officialWeth(chainId);
         if (weth == address(0)) weth = address(new MockWETH());
         else vm.etch(weth, WETH9Code.CODE);
@@ -195,7 +218,9 @@ contract DeployCheckTest is Test {
                 owner,
                 IVRFCoordinatorV2Plus(coordinator_),
                 IRandomnessConsumer(consumer),
-                "key",
+                _is("vault randomness: Chainlink does not know this key hash")
+                    ? bytes32("typo")
+                    : bytes32("key"),
                 _is("vault randomness: subscription") ? 0 : 1
             )
         );
@@ -336,7 +361,7 @@ contract DeployCheckTest is Test {
     }
 
     function test_noticesEveryBrokenWireOfTheCore() public {
-        string[27] memory wires = [
+        string[28] memory wires = [
             "engine: treasury",
             "engine: sale recorder",
             "engine: guardian",
@@ -354,6 +379,7 @@ contract DeployCheckTest is Test {
             "sweeper: lender",
             "vault randomness: consumer",
             "vault randomness: coordinator",
+            "vault randomness: Chainlink does not know this key hash",
             "vault randomness: subscription",
             "vault randomness: not the owner's",
             "sales oracle: not the owner's",
@@ -419,6 +445,17 @@ contract DeployCheckTest is Test {
         script.check(d, owner);
         assertEq(script.officialCoordinator(SOMEWHERE), address(0));
         assertEq(script.officialWeth(SOMEWHERE), address(0));
+    }
+
+    /// Chainlink answers only while the subscription holds what a draw could cost at worst. These are its own
+    /// numbers: gas lanes of 200 gwei with a premium of 24% on Ethereum, of 30 gwei with 60% on Base Sepolia.
+    function test_saysWhatASubscriptionHasToHold() public {
+        (DeploymentBase.Deployment memory d,) = _build(false);
+        ChainlinkVRFRandomness a = ChainlinkVRFRandomness(d.vaultRandomness);
+        assertEq(a.callbackGasLimit(), 600_000);
+        assertEq(script.heldForADraw(coordinator, a), 0.1984 ether);
+        CoordinatorStandIn(coordinator).set(30 gwei, 60);
+        assertEq(script.heldForADraw(coordinator, a), 0.0384 ether);
     }
 
     /// Third review, finding 2. A contract with an extra door answers every question like the real one, so the

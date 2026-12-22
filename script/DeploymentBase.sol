@@ -8,6 +8,7 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Treasury} from "../src/Treasury.sol";
 import {Marketplace} from "../src/Marketplace.sol";
 import {BuybackEngine} from "../src/BuybackEngine.sol";
@@ -26,7 +27,7 @@ import {PushFloorOracle} from "../src/oracles/PushFloorOracle.sol";
 import {ChainlinkVRFRandomness, IVRFCoordinatorV2Plus} from "../src/randomness/ChainlinkVRFRandomness.sol";
 import {IRandomnessProvider, IRandomnessConsumer, IWETH} from "../src/interfaces/IFloorGuard.sol";
 
-/// @dev The part of Chainlink's coordinator that tells who pays for the randomness.
+/// @dev The part of Chainlink's coordinator that tells who pays for the randomness, and what a draw may cost.
 interface IVRFSubscriptions {
     function getSubscription(uint256 subId)
         external
@@ -37,6 +38,25 @@ interface IVRFSubscriptions {
             uint64 requests,
             address subOwner,
             address[] memory consumers
+        );
+
+    /// @return exists Whether Chainlink serves this key hash
+    /// @return maxGas The highest gas price it answers at, in wei
+    function s_provingKeys(bytes32 keyHash) external view returns (bool exists, uint64 maxGas);
+
+    function s_config()
+        external
+        view
+        returns (
+            uint16 minimumRequestConfirmations,
+            uint32 maxGasLimit,
+            bool reentrancyLock,
+            uint32 stalenessSeconds,
+            uint32 gasAfterPaymentCalculation,
+            uint32 fulfillmentFlatFeeNative,
+            uint32 fulfillmentFlatFeeLinkDiscount,
+            uint8 nativePremiumPercentage,
+            uint8 linkPremiumPercentage
         );
 }
 
@@ -287,6 +307,20 @@ abstract contract DeploymentBase is Script {
         require(address(a.coordinator()) == d.vrfCoordinator, string.concat(name, ": coordinator"));
         require(a.keyHash() != 0 && a.subscriptionId() != 0, string.concat(name, ": subscription"));
         require(a.callbackGasLimit() >= a.MIN_CALLBACK_GAS(), string.concat(name, ": callback gas"));
+        // Chainlink takes a request with a mistyped key hash like any other, and then never answers it
+        try IVRFSubscriptions(d.vrfCoordinator).s_provingKeys(a.keyHash()) returns (bool exists, uint64) {
+            require(exists, string.concat(name, ": Chainlink does not know this key hash"));
+        } catch {} // a coordinator that does not say
+    }
+
+    /// @notice What a subscription has to hold before Chainlink answers a draw: what the draw could cost at the
+    ///         highest gas price of its lane. Below that a request waits, and is dropped after a day. Only what
+    ///         the draw did cost is then taken from it, which is far less. The 200,000 are the gas Chainlink
+    ///         counts for checking the proof (docs.chain.link/vrf/v2-5/overview/subscription).
+    function heldForADraw(address coordinator, ChainlinkVRFRandomness a) public view returns (uint256) {
+        (, uint64 maxGas) = IVRFSubscriptions(coordinator).s_provingKeys(a.keyHash());
+        (,,,,,,, uint8 premium,) = IVRFSubscriptions(coordinator).s_config();
+        return uint256(maxGas) * (200_000 + a.callbackGasLimit()) * (100 + uint256(premium)) / 100;
     }
 
     function _checkControl(Deployment memory d, address owner) private view {
@@ -429,14 +463,26 @@ abstract contract DeploymentBase is Script {
         } else {
             console2.log("  raffle, which hands out prizes:", address(d.vault.raffle()));
         }
-        if (block.chainid == LOCAL) return;
+        if (block.chainid != LOCAL) _describeDraw(d);
+    }
+
+    function _describeDraw(Deployment memory d) private view {
         ChainlinkVRFRandomness a = ChainlinkVRFRandomness(d.vaultRandomness);
         console2.log("  the daily draw is paid by Chainlink subscription", a.subscriptionId());
         try IVRFSubscriptions(d.vrfCoordinator).getSubscription(a.subscriptionId()) returns (
             uint96, uint96 nativeBalance, uint64, address subOwner, address[] memory consumers
         ) {
             console2.log("    which belongs to", subOwner);
-            console2.log("    and has this many thousandths of an ETH left:", nativeBalance / 1e15);
+            if (a.nativePayment()) {
+                uint256 needed = heldForADraw(d.vrfCoordinator, a);
+                console2.log("    and holds this many thousandths of an ETH:", nativeBalance / 1e15);
+                console2.log("    of which it can never spend this many:", Math.ceilDiv(needed, 1e15));
+                if (nativeBalance < needed) {
+                    console2.log("    NO DRAW YET: Chainlink answers only while it holds that much");
+                }
+            } else {
+                console2.log("    in LINK: its balance is shown at vrf.chain.link");
+            }
             bool added;
             for (uint256 i; i < consumers.length; ++i) {
                 if (consumers[i] == d.vaultRandomness) added = true;
