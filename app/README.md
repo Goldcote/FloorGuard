@@ -46,17 +46,21 @@ What each of the non-game pages shows:
   project does and can change, the games as part of the full version, and the project's status as
   `SECURITY.md` and `docs/AUDIT.md` state it.
 - **Floor check** (`#/check`): 93 collections with thirteen weeks of real royalties and floors, a
-  slider for the pledged share, how each collection's own contract behaves with a floor bid, and a
-  form for a collection that is not listed. It reads no chain: the numbers are a file made by
+  slider for the pledged share, how each collection's own contract behaves with a floor bid (with a
+  link to the step for those that keep a list, in
+  [the guide for collections](../docs/FOR-COLLECTIONS.md)), and a form for a collection that is not
+  listed. It reads no chain: the numbers are a file made by
   [`research/royalties`](../research/royalties/README.md). `#/check?c=koda` opens one collection.
 - **Take the pledge** (`#/pledge`): the three steps for whoever owns an NFT contract (open the bid,
   create the pledge address, make it the payout address), then what arrived, how it was split, the
-  notice before a lower pledge and the lock.
+  notice before a lower pledge and the lock. The bid's form says how many tokens a week its terms can
+  buy and warns when a change would start the climb again; another form sets the lowest price at which
+  the vault may auction a token.
 - **Overview**: the flywheel with the collection's real numbers (a dot travels only when the budget
   or the vault changed), key figures, next actions and the event stream.
 - **Floor bid**: sell a token in one transaction by sending it, or with an approval first where the
   collection's contract wants that. The climb over time with its sales, the base, the cap, and the
-  budget as a ceiling and as fuel. In the demo the chart has the last twelve climbs; on a chain it
+  budget as a ceiling and as fuel, and how long the bid takes to come back after a sale. In the demo the chart has the last twelve climbs; on a chain it
   draws the climb that is running now.
 - **Vault**: the moving lock. The day's unlock draw (requested, waiting, what it picked), each
   collection's 30-day median floor, today's sample and its weekly release cap, with buttons for the
