@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type Abi, type AbiFunction, type Address, type Hex, concat, encodeFunctionData, parseAbi, toFunctionSelector, zeroAddress, zeroHash } from "viem";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   ACTION_CONTRACTS,
   ALLOWED_SELECTORS,
@@ -338,10 +338,16 @@ describe("allowlist", () => {
     });
   });
 
-  // The real ABIs, when the contracts have been built.
-  describe.skipIf(!existsSync(join(REPO_DIR, "out", "Vault.sol", "Vault.json")))("against Foundry's out/", () => {
-    const abis = loadAbis(join(REPO_DIR, "out"));
-    const targets = Object.fromEntries(ACTION_CONTRACTS.map((c) => [c, abis[c]])) as Record<ActionContract, Abi>;
+  // The real ABIs. Left out where nobody has run `forge build`, but never on GitHub.
+  const built = existsSync(join(REPO_DIR, "out", "Vault.sol", "Vault.json")) || Boolean(process.env.CI);
+  if (!built) console.warn("the allowlist against the real contracts is skipped: it needs `forge build` in the repository root");
+  describe.skipIf(!built)("against Foundry's out/", () => {
+    let targets: Record<ActionContract, Abi>;
+    // Not in the block itself: that runs even when the block is skipped.
+    beforeAll(() => {
+      const abis = loadAbis(join(REPO_DIR, "out"));
+      targets = Object.fromEntries(ACTION_CONTRACTS.map((c) => [c, abis[c]])) as Record<ActionContract, Abi>;
+    });
 
     it("every allowlisted function exists, matches its signature and, but for sweep, is non-payable", () => {
       expect(() => verifyAbis(targets)).not.toThrow();

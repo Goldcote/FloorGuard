@@ -27,9 +27,10 @@ design, front end, operations and legal.
 | Economics models | `test/econ/` | `python3 test/econ/<model>.py` |
 | Design paper | `paper/src/content.mjs`, never the Markdown built from it | `npm run check`, see `paper/README.md` |
 
-The README explains how to run everything against a local chain. GitHub runs what
-[test.yml](.github/workflows/test.yml) lists on every pull request. Run the others
-yourself before you open one.
+Run `forge build` once first: some tests of the app and the keeper read the compiled
+contracts, and are skipped without them. The README explains how to run everything
+against a local chain. GitHub runs what [test.yml](.github/workflows/test.yml) lists
+on every pull request. Run the others yourself before you open one.
 
 - Add tests for behaviour you change. Contract changes need unit tests, and
   fuzz or invariant tests where state can be reached in many orders.

@@ -1,6 +1,6 @@
 // What the app says about a public network: which networks it offers, what it recognises by its code, and
 // the amounts it starts with where everything is a thousand times smaller than on a real one.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { formatEther, type Hex } from "viem";
 import { base, baseSepolia, mainnet, sepolia } from "viem/chains";
 import { describe, expect, it } from "vitest";
@@ -34,18 +34,22 @@ describe("networks", () => {
   });
 });
 
+// Three of these read compiled contracts. They are left out where nobody has run `forge build`, but never on GitHub.
+const built = existsSync(new URL("../../out/ChainlinkVRFRandomness.sol", import.meta.url)) || Boolean(process.env.CI);
+if (!built) console.warn("three tests of recognising a contract by its code are skipped: they need `forge build` in the repository root");
+
 describe("recognising a contract by its code", () => {
   const artifact = (name: string) => JSON.parse(readFileSync(new URL(`../../out/${name}.sol/${name}.json`, import.meta.url), "utf8")).deployedBytecode.object as Hex;
   const write = (code: Hex, at: number, bytes: string) => `${code.slice(0, 2 + at * 2)}${bytes}${code.slice(2 + at * 2 + bytes.length)}` as Hex;
 
-  it("knows the adapter whatever it was built for", () => {
+  it.skipIf(!built)("knows the adapter whatever it was built for", () => {
     let code = artifact("ChainlinkVRFRandomness");
     expect(isKnownCode(code, chainlinkAdapterCode)).toBe(true);
     for (const [start, length] of chainlinkAdapterCode.holes) code = write(code, start, "ab".repeat(length));
     expect(isKnownCode(code, chainlinkAdapterCode)).toBe(true);
   });
 
-  it("does not know it with one other byte, nor another contract, nor nothing", () => {
+  it.skipIf(!built)("does not know it with one other byte, nor another contract, nor nothing", () => {
     const code = artifact("ChainlinkVRFRandomness");
     const [first] = chainlinkAdapterCode.holes[0];
     for (const at of [0, 100, first - 1, first + 32, code.length / 2 - 60]) {
@@ -58,7 +62,7 @@ describe("recognising a contract by its code", () => {
     expect(isKnownCode("0x", chainlinkAdapterCode)).toBe(false);
   });
 
-  it("does not mind another comment in the source, which only changes the compiler's note at the end", () => {
+  it.skipIf(!built)("does not mind another comment in the source, which only changes the compiler's note at the end", () => {
     const code = artifact("TimelockController");
     expect(isKnownCode(code, timelockCode)).toBe(true);
     expect(isKnownCode(write(code, code.length / 2 - 1 - 30, "00".repeat(8)), timelockCode)).toBe(true);

@@ -413,35 +413,39 @@ as untrusted.
 ```sh
 npm run typecheck   # tsc --noEmit
 npm run build       # typecheck + production build into dist/
-npm test            # integration test, see below
+npm test            # see below
 ```
 
-`npm test` runs nine files, one at a time (two of them share the local chain). `test/security.test.ts`
-covers the front end's defences (strict parsing, untrusted text, what a review shows, framing, the
-local-development gate, bounded log reads). `test/parity.anvil.test.ts` runs the same sequences
-through the demo simulator and through the chain and compares the numbers to the wei. `test/gameviz.test.ts` checks the pure functions behind the Play
-stages (`src/fx/gameviz.ts`). `test/fairness.test.ts` (payout recomputation), `test/wallets.test.ts`
-(wallet menu ordering), `test/demo.test.ts` (the demo simulator against the contracts' rules),
-`test/house.test.ts` (house share arithmetic against `Games.sol`'s formulas) and `test/viz.test.ts`
-(the curve, lock, auction and split maths behind the charts, and the landing's explainer model) need
-no chain. `test/anvil.test.ts` runs against a freshly deployed and seeded anvil (the steps above; it
-asserts on the seeded state, so do not click around in the app first). It
-calls every read function behind the UI and sends every transaction the UI can build from anvil's
-unlocked accounts, then asserts on the results and on the decoded custom errors. It snapshots the chain
-first and reverts afterwards, so it can be re-run. Without a reachable, deployed anvil the suite is
-skipped with a warning; it does not fail.
+`npm test` runs every file in `test/`, one at a time. What a file covers is written at its top. There
+are two kinds:
+
+- **Files with `anvil` in their name** need a local chain that has just been deployed and seeded (the
+  steps above; they assert on the seeded state, so do not click around in the app first).
+  `anvil.test.ts` calls every read function behind the UI and sends every transaction the UI can build
+  from anvil's unlocked accounts, then asserts on the results and on the decoded custom errors.
+  `parity.anvil.test.ts` runs the same sequences through the demo simulator and through the chain and
+  compares the numbers to the wei. `pledge.anvil.test.ts` takes the steps of the Pledge page with a
+  collection nobody has set up before. Each puts the chain back afterwards, so they can be run again.
+  Without such a chain they are skipped with a warning; they do not fail.
+- **All the others** need no chain: the front end's defences (`security.test.ts`), the demo against the
+  contracts' rules, payouts and house shares, the maths behind the charts, the royalty data, and the
+  pages and pictures around a hosted build. Three tests in `live.test.ts` compare with the compiled
+  contracts and are skipped until `forge build` has been run in the repository root.
 
 ## Layout
 
 ```
 scripts/sync-contracts.mjs   ABI and address generator
-src/generated/               generated, checked in
+scripts/site.ts              the hosted build and its checks; share.ts: its preview pages and pictures
+src/generated/               generated, checked in; royalties.json comes from ../research/royalties
 src/lib/reads.ts             every on-chain read, as plain functions over a viem client
 src/lib/calls.ts             every transaction the UI sends, as plain builders
 src/lib/errors.ts            custom error -> readable message
 src/lib/gameMath.ts          fee, stake, dice payout, slots table, pot split: used by live and demo
 src/lib/house.ts             house shares: the reads, the connected account's requests, the history from events
 src/lib/houseMath.ts         house shares: the contract's arithmetic (prices, spreads, tolerance), pure
+src/lib/royalties.ts         what creators were paid, and what a pledged share would have bought
+src/lib/knownCode.ts         recognises a contract by its code, see "Fairness and Verify"
 src/lib/logs.ts              event logs in bounded windows, remembered between refreshes
 src/lib/gas.ts               the gas margin over a node's estimate, and why
 src/lib/review.ts            what a transaction is in the wallet's terms, for the review dialog
@@ -451,6 +455,7 @@ src/deployments.ts           the deployments the build knows (public ones, plus 
 src/viz/                     visualisations: curve maths, flywheel diagram, hero, charts, lock mechanisms
 src/fx/                      effects for the Play stages: motion, particles, counts, reveal clock (see its README)
 src/styles.css               tokens, base components and the shell; src/styles/ holds the page styles
+src/landing/                 the front page, one file per part
 src/demo/                    demo mode: the in-browser simulated protocol and the mode switch
 src/routes.ts                hash routes; src/theme.ts light/dark; src/brand.tsx logo and floor line
 src/WalletMenu.tsx           wallet picker and chain selector; src/lib/wallets.ts its ordering rules
@@ -458,5 +463,5 @@ src/hooks.ts                 react-query wrappers around lib/reads.ts (polling a
 src/tx.tsx                   transaction runner: review dialog, simulate, sign, wait, result
 src/localWallet.ts           local-only connector for anvil's unlocked accounts
 src/tabs/                    one file per page, plus Verify.tsx and gamesShared.tsx
-test/                        two anvil test files (integration, simulator parity) and seven chain-free unit test files
+test/                        the tests, see "Checks"
 ```

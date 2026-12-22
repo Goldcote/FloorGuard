@@ -530,7 +530,9 @@ npm test
 Unit tests cover the decision logic of every task (pure functions over fetched
 state), the allowlist, the sender against a scripted node (simulation, budgets,
 nonces, replacement), the OpenSea client against a server that plays its part,
-configuration and key handling, the cache and the log scanner.
+configuration and key handling, the cache and the log scanner. The part that
+holds the allowlist against the real contracts needs `forge build` in the
+repository root and is skipped until then.
 
 Two end-to-end tests run against anvil. They need Foundry (`forge`, `anvil` and
 `cast` on the path) and are skipped without it. Each starts a chain of its own
