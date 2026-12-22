@@ -717,9 +717,15 @@
   max-width: 78ch;
 }
 
-.bid-climb {
+.bid-form > p {
   max-width: 68ch;
   margin: 0;
+}
+
+.bid-form + .bid-form {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border);
+  justify-self: stretch;
 }
 
 /* ================================================================ narrow screens */

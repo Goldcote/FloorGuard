@@ -5,7 +5,17 @@ import { useEffect, useState } from "react";
 import type { Address } from "viem";
 import { demoOutsideSales, PLEDGE_NOTICE } from "../demo/sim";
 import { useChainTime, useProtocol, useRead } from "../hooks";
-import { acceptPledgeCall, configureBidCall, createPledgeCall, flushPledgeCall, lockPledgeCall, setPledgeCall, transferPledgeCall, withdrawPledgeCall } from "../lib/calls";
+import {
+  acceptPledgeCall,
+  configureBidCall,
+  createPledgeCall,
+  flushPledgeCall,
+  lockPledgeCall,
+  setMinReserveCall,
+  setPledgeCall,
+  transferPledgeCall,
+  withdrawPledgeCall,
+} from "../lib/calls";
 import { bps, dateTime, duration, eth, relative, shortAddress } from "../lib/format";
 import { INTEREST_URL } from "../lib/links";
 import { parseAddress, parseEth, parsePercentBps } from "../lib/parse";
@@ -175,9 +185,42 @@ function BidForm({ collection, bid }: { collection: Address; bid: FloorBid }) {
           <input className="narrow" inputMode="decimal" value={dropText} onChange={(e) => setDrop(e.target.value)} aria-invalid={drop === undefined} />
         </Field>
       </div>
-      {climb && !problem && <p className={again ? "small bid-climb warn-text" : "muted small bid-climb"}>{climb}</p>}
+      {climb && !problem && <p className={again ? "small warn-text" : "muted small"}>{climb}</p>}
       <ActionButton onClick={submit} blocked={problem}>
         {opened ? "Change the bid" : "Open the floor bid"}
+      </ActionButton>
+    </div>
+  );
+}
+
+/** The lowest price the vault may auction one of the collection's tokens for. */
+function ReserveForm({ collection, bid }: { collection: Address; bid: FloorBid }) {
+  const { deployment: d } = useProtocol();
+  const { run } = useTx();
+  const [text, setText] = useState(bid.minReserve ? eth(bid.minReserve, 18) : "");
+  const price = text.trim() === "" ? 0n : parseEth(text);
+  const submit = () => {
+    if (!d || price === undefined) return;
+    void run(price ? "Set the lowest auction price" : "Take the lowest auction price away", single("Set the price", setMinReserveCall(d, collection, price)), [
+      price
+        ? `Auctions of this collection's tokens that are announced from now on stop falling at ${eth(price, 4)} ETH, or higher. Only the protocol's owner can go below that, after its public wait, to leave a collection that has collapsed.`
+        : "Auctions announced from now on fall to what the vault paid for the token, or to the floor if that is higher.",
+      "Auctions that are already announced keep their prices.",
+    ]);
+  };
+  return (
+    <div className="bid-form">
+      <p className="small">
+        <strong>When the vault sells.</strong> A token it releases one day goes to a public auction whose price falls no lower than what the vault paid for it. For tokens it got cheaply you can set a
+        lowest price of your own.
+      </p>
+      <div className="form-row">
+        <Field label="Lowest auction price (ETH)">
+          <input className="narrow" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} placeholder="none" />
+        </Field>
+      </div>
+      <ActionButton className="secondary" onClick={submit} blocked={price === undefined ? "Enter a price in ETH, or leave it empty" : price === bid.minReserve && "That is what it is now"}>
+        Set the lowest price
       </ActionButton>
     </div>
   );
@@ -204,7 +247,12 @@ function BidStep({ collection, bid, pledges }: { collection: Address; bid: Floor
               </button>
             )}
           </div>
-          {changing && pledges.userIsSteward && <BidForm collection={collection} bid={bid} />}
+          {changing && pledges.userIsSteward && (
+            <>
+              <BidForm collection={collection} bid={bid} />
+              <ReserveForm collection={collection} bid={bid} />
+            </>
+          )}
         </>
       ) : (
         <>

@@ -108,6 +108,8 @@ type State = {
   projectOwed: bigint;
   owner: Map<bigint, Address>;
   bid: BidConfig & { active: boolean };
+  /** `Vault.minReserveOf`: the lowest price a token of the collection may be auctioned for. */
+  minReserve: bigint;
   /** The bid's climbs that are over, oldest first, for the chart. */
   climbs: Climb[];
   /** The collection's pledges, oldest first. In the demo the visitor is the project behind the collection. */
@@ -262,6 +264,7 @@ export function resetDemo(options: { outsideSales?: boolean } = {}) {
     owner: new Map(),
     // the seed: the bid has been climbing from its base for most of a simulated day
     bid: { basePrice: INITIAL_BID_BASE, maxPrice: milli(1.5), fromPrice: INITIAL_BID_BASE, lastReset: now - BID_HEAD_START, growthBpsPerDay: 1_000, stepDownBps: 1_500, active: true },
+    minReserve: 0n,
     climbs: [],
     pledges: [
       // a holder's: anyone can pledge to a collection, and only the project's own is marked as such
@@ -759,7 +762,7 @@ const requestView = (amount: bigint, seq: number): HouseRequest => ({ amount, re
 function floorBid(): R.FloorBid {
   keeper();
   const bid = currentBid();
-  return { budget: s.budget, currentBid: bid, curvePrice: curvePrice(), isFillable: bid >= ENGINE.MIN_PRICE, ...s.bid, onHold: false };
+  return { budget: s.budget, currentBid: bid, curvePrice: curvePrice(), isFillable: bid >= ENGINE.MIN_PRICE, ...s.bid, onHold: false, minReserve: s.minReserve };
 }
 function holdingsNow(): R.Holding[] {
   keeper();
@@ -1025,6 +1028,11 @@ const handlers: Record<string, Handler> = {
     log("Floor bid", "/trade/floor-bid", active ? `New terms: the bid ${fromPrice < standing ? "starts again" : "goes on"} from ${wei(fromPrice)}, with a base of ${wei(base)}` : "The bid was paused", DEMO_USER, now);
   },
 
+  setMinReserve([, minReserve]) {
+    s.minReserve = minReserve as bigint;
+    log("Vault", "/vault/holdings", s.minReserve ? `No token of the collection will be auctioned for less than ${wei(s.minReserve)}` : "The collection's lowest auction price was taken away", DEMO_USER);
+  },
+
   sell([, tokenId, minPrice]) {
     const id = tokenId as bigint;
     if (s.owner.get(id) !== DEMO_USER) fail(`You do not own token #${id}.`);
@@ -1065,16 +1073,15 @@ const handlers: Record<string, Handler> = {
     const h = s.holdings.find((x) => x.id === vaultId);
     const now = demoNow();
     // `Vault.startAuction`: the owner at once, anyone 30 days after unlocking; and anyone can restart
-    // an oracle-priced auction whose price has reached its reserve without a buyer.
     // an oracle-priced auction that has rested at its reserve for a day without a buyer.
     const restart = !!h && h.status === 3 && !!h.auction && !h.auction.ownerPriced && now >= restartableAt(h.auction);
     if (!h || !(restart || (h.status === 2 && now >= h.unlockedAt + 30 * DAY))) {
       fail(h?.status === 3 ? "The auction is still running: it can be restarted only once its price has rested at the reserve for a day." : "Only the owner can start this auction yet; anyone can 30 days after the holding unlocked.");
     }
-    // the reserve is the higher of the floor and the multiple recorded at unlock (130% after a
-    // governance unlock) of the purchase price; it opens at 16 times that
+    // the reserve is the highest of the floor, the multiple recorded at unlock (130% after a governance
+    // unlock) of the purchase price, and the collection's own minimum; it opens at 16 times that
     const unlockAt = (h.purchasePrice * BigInt(s.vault.unlockBps.get(h.id) ?? VAULT.UNLOCK_START_BPS)) / BPS;
-    const reserve = salesFloor() > unlockAt ? salesFloor() : unlockAt;
+    const reserve = [salesFloor(), unlockAt, s.minReserve].reduce((a, b) => (b > a ? b : a));
     // ...or at 16 times the floor seen when the holding unlocked on its own, if that is higher
     const seen = s.unlockFloor.get(h.id) ?? 0n;
     const opening = 16n * (seen > reserve ? seen : reserve);

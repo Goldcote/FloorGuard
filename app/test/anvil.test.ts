@@ -76,6 +76,7 @@ import {
   sellCall,
   settleTicketRaffleCall,
   spinCall,
+  setMinReserveCall,
   startAuctionCall,
   unlockCall,
   withdrawGamesCall,
@@ -659,6 +660,12 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       expect(await revertOf(seller, reopen)).toMatchObject({ name: "OnHold", message: "The guardian has paused this bid. Only the protocol's owner can let it run again." });
       await send(owner, reopen);
       expect(await readFloorBid(client, d, collection)).toMatchObject({ active: true, onHold: false, currentBid: ENGINE.MIN_PRICE });
+      // The lowest price its tokens may be auctioned for is the collection's own business too.
+      expect(bid.minReserve).toBe(0n);
+      expect(await revertOf(buyer, setMinReserveCall(d, collection, 2n * ETH))).toMatchObject({ name: "NotSteward" });
+      await send(seller, setMinReserveCall(d, collection, 2n * ETH));
+      expect((await readFloorBid(client, d, collection)).minReserve).toBe(2n * ETH);
+      expect(await client.readContract({ address: d.vault, abi: vaultAbi, functionName: "auctionTerms", args: [1n] })).toEqual([32n * ETH, 2n * ETH]);
     });
     expect(await readFloorBid(client, d, collection)).toMatchObject({ basePrice: after.basePrice, lastReset: soldAt, budget: after.budget });
 

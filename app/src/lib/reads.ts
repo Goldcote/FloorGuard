@@ -120,21 +120,24 @@ export type FloorBid = {
   lastReset: number;
   growthBpsPerDay: number;
   stepDownBps: number;
+  /** The lowest price the vault may auction one of the collection's tokens for, set by its steward. 0: none. */
+  minReserve: bigint;
 };
 
 export async function readFloorBid(client: Client, d: Deployment, collection: Address): Promise<FloorBid> {
   if (isDemo(client)) return demoReads.floorBid();
   const engine = { address: d.buybackEngine, abi: buybackEngineAbi } as const;
-  const [budget, currentBid, curvePrice, isFillable, bid, onHold] = await Promise.all([
+  const [budget, currentBid, curvePrice, isFillable, bid, onHold, minReserve] = await Promise.all([
     readContract(client, { address: d.treasury, abi: treasuryAbi, functionName: "budgetOf", args: [collection] }),
     readContract(client, { ...engine, functionName: "currentBid", args: [collection] }),
     readContract(client, { ...engine, functionName: "curvePrice", args: [collection] }),
     readContract(client, { ...engine, functionName: "isFillable", args: [collection] }),
     readContract(client, { ...engine, functionName: "bids", args: [collection] }),
     readContract(client, { ...engine, functionName: "onHold", args: [collection] }),
+    readContract(client, { address: d.vault, abi: vaultAbi, functionName: "minReserveOf", args: [collection] }),
   ]);
   const [basePrice, maxPrice, fromPrice, lastReset, growthBpsPerDay, stepDownBps, active] = bid;
-  return { budget, currentBid, curvePrice, isFillable, active, onHold, basePrice, maxPrice, fromPrice, lastReset, growthBpsPerDay, stepDownBps };
+  return { budget, currentBid, curvePrice, isFillable, active, onHold, basePrice, maxPrice, fromPrice, lastReset, growthBpsPerDay, stepDownBps, minReserve };
 }
 
 /**

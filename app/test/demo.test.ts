@@ -6,7 +6,7 @@ import { claimRaffleCall, releaseToPlayersCall, requestUnlockRoundCall, sampleFl
 import { sampledToday } from "../src/lib/reads";
 import { afterSale, drawChanceBps, ENGINE, requiredFloor, requiredFloorBps, VAULT } from "../src/viz/curves";
 import { buyCall, startAuctionCall, unlockCall, buyLotteryTicketsCall, claimMarketCall, createMarketCall, drawRaffleCall, placeBetCall, playCall, resolveMarketCall, sellCall, spinCall, acceptOfferCall, flushPointsCall } from "../src/lib/calls";
-import { configureBidCall, createPledgeCall, depositCall, flushPledgeCall, lockPledgeCall, sellBySendingCall, setPledgeCall } from "../src/lib/calls";
+import { configureBidCall, createPledgeCall, depositCall, flushPledgeCall, lockPledgeCall, sellBySendingCall, setMinReserveCall, setPledgeCall } from "../src/lib/calls";
 import { diceQuote, recomputeBet, slotsExposure, gameExposure } from "../src/lib/gameMath";
 import { maxGameWager, readFloorBid, readGames, readOverview, readOwnedTokens, readPledges, readSale, readUserBets } from "../src/lib/reads";
 
@@ -329,6 +329,14 @@ describe("demo simulator", () => {
     expect(after.startTime - demoReads.chainTime()).toBeGreaterThan(VAULT.AUCTION_NOTICE - 600);
     expect(after.currentPrice).toBe(after.startPrice);
     await expect(write(buyCall(d, before.id, after.startPrice))).rejects.toThrow(/Too early: possible from/);
+    // the project can name a lowest price of its own: it counts from the next auction on
+    expect(demoReads.floorBid().minReserve).toBe(0n);
+    await write(setMinReserveCall(d, DEMO_COLLECTION, 2n * ETH));
+    expect(demoReads.floorBid().minReserve).toBe(2n * ETH);
+    expect(demoReads.holdings().holdings.find((h) => h.id === before.id)!.auction).toMatchObject({ endPrice: parseEther("1.04") });
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    await write(startAuctionCall(d, before.id));
+    expect(demoReads.holdings().holdings.find((h) => h.id === before.id)!.auction).toMatchObject({ endPrice: 2n * ETH, startPrice: 32n * ETH });
     // a holding today's draw did not pick stays locked
     const locked = demoReads.holdings().holdings.find((h) => h.status === 1 && !h.players && !h.picked)!;
     await expect(write(unlockCall(d, locked.id))).rejects.toThrow(/Unlock conditions are not met/);

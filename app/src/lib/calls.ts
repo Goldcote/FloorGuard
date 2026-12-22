@@ -112,6 +112,14 @@ export const configureBidCall = (d: Deployment, collection: Address, bid: BidTer
   args: [collection, bid.basePrice, bid.maxPrice, bid.growthBpsPerDay, bid.stepDownBps, active],
 });
 
+/** The lowest price the vault may auction the collection's tokens for. For whoever owns the NFT contract. */
+export const setMinReserveCall = (d: Deployment, collection: Address, minReserve: bigint): Call => ({
+  address: d.vault,
+  abi: vaultAbi,
+  functionName: "setMinReserve",
+  args: [collection, minReserve],
+});
+
 /** Add ETH to a collection's buyback budget. A gift: it cannot be taken back. */
 export const depositCall = (d: Deployment, collection: Address, amount: bigint): Call => ({
   address: d.treasury,
