@@ -1473,9 +1473,14 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       expect(await ownerOf(5n)).toBe(owner);
     });
 
-    // The push oracle's price is over a day old now; both oracle states still render.
+    // Both oracles still answer after more than a day. The sales oracle stops when its sales are 30 days old,
+    // and the app reads that as "no price", not as a failure.
     expect(await readFloor(client, d.pushFloorOracle, collection)).toMatchObject({ ok: true, price: parseEther("1.2") });
-    expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: false, errorName: "InsufficientData" });
+    expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: true });
+    await isolated(async () => {
+      await warpTo(reset + 31 * DAY);
+      expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: false, errorName: "InsufficientData" });
+    });
   });
 
   it("vault: one purchase in five is set aside for players, locked 30 days, then raffled; its prize vests", async () => {
