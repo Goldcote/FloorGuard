@@ -84,7 +84,7 @@ contract IPLicenseManagerTest is Base {
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
         assertTrue(licenses.hasValidLicense(bob, vaultId, CREATOR)); // unlocked but still held
-        vault.startAuctionWithPrices(vaultId, 2 ether, 1 ether);
+        vault.startExitAuction(vaultId, 1 ether);
         vm.stopPrank();
         assertFalse(licenses.hasValidLicense(bob, vaultId, CREATOR));
 

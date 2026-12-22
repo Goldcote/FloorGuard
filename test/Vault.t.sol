@@ -326,7 +326,10 @@ contract VaultTest is Base {
         assertEq(vault.unlockBpsOf(vaultId), 10_000);
 
         vm.startPrank(gov);
-        vault.relock(vaultId, block.timestamp + 1 days);
+        vault.relock(vaultId, block.timestamp + 30 days);
+        vm.expectRevert(Vault.ReleaseCapReached.selector); // governance shares the weekly cap
+        vault.governanceUnlock(vaultId);
+        skip(7 days);
         vault.governanceUnlock(vaultId);
         vm.stopPrank();
         assertEq(vault.unlockBpsOf(vaultId), 0);
@@ -563,21 +566,50 @@ contract VaultTest is Base {
         vault.buy{value: 1}(vaultId);
     }
 
-    function test_auction_requiresFreshOracleUnlessGovernanceSetsPrices() public {
+    /// Without a fresh oracle price the auction still runs: it opens at 16 times the unlock price and
+    /// buyers find the price on the way down, so an unlocked NFT is never stuck.
+    function test_auction_runsWithoutAFreshOracle() public {
+        vm.expectRevert();
+        pushOracle.floorPrice(address(nft)); // no price was ever pushed
         vm.prank(gov);
         vault.governanceUnlock(vaultId);
+        (uint256 opening, uint256 reserve) = vault.auctionTerms(vaultId);
+        assertEq(reserve, 13 ether); // 130% of the 10 ETH paid
+        assertEq(opening, 16 * 13 ether);
 
-        vm.prank(gov);
-        vm.expectRevert(Vault.StaleOracle.selector);
+        skip(30 days);
+        vm.prank(carol);
         vault.startAuction(vaultId);
+        assertEq(vault.auctionPrice(vaultId), opening);
+        skip(10 days);
+        assertEq(vault.auctionPrice(vaultId), reserve);
+    }
 
+    /// The owner chooses how far an exit auction may fall, never where it opens.
+    function test_exitAuction_opensAsHighAsAnyOther() public {
         vm.prank(gov);
+        vault.governanceUnlock(vaultId);
+        (uint256 opening,) = vault.auctionTerms(vaultId);
+
+        vm.prank(carol);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, carol));
+        vault.startExitAuction(vaultId, 1);
+
+        vm.startPrank(gov);
         vm.expectRevert(Vault.InvalidPrices.selector);
-        vault.startAuctionWithPrices(vaultId, 1 ether, 2 ether);
+        vault.startExitAuction(vaultId, 0);
+        vm.expectRevert(Vault.InvalidPrices.selector);
+        vault.startExitAuction(vaultId, opening + 1);
+        vault.startExitAuction(vaultId, 1);
+        vm.stopPrank();
 
-        vm.prank(gov);
-        vault.startAuctionWithPrices(vaultId, 4 ether, 2 ether);
-        assertEq(vault.auctionPrice(vaultId), 4 ether);
+        assertEq(vault.auctionPrice(vaultId), opening);
+        assertTrue(vault.isOwnerPriced(vaultId));
+        // a day later it has halved, and it takes a week to get near 1% of the opening price
+        skip(1 days);
+        assertEq(vault.auctionPrice(vaultId), opening / 2);
+        skip(6 days);
+        assertEq(vault.auctionPrice(vaultId), opening / 128);
     }
 
     function test_auction_cannotStartWhileLocked() public {
@@ -587,15 +619,13 @@ contract VaultTest is Base {
     }
 
     /// The auction price always stays between the end and start prices and never rises.
-    function testFuzz_auctionPrice_boundedAndFalling(uint128 start, uint128 end, uint32 t1, uint32 t2)
-        public
-    {
-        end = uint128(bound(end, 1, 1_000 ether));
-        start = uint128(bound(start, end, 2_000 ether));
+    function testFuzz_auctionPrice_boundedAndFalling(uint128 end, uint32 t1, uint32 t2) public {
         vm.prank(gov);
         vault.governanceUnlock(vaultId);
+        (uint256 start,) = vault.auctionTerms(vaultId);
+        end = uint128(bound(end, 1, start));
         vm.prank(gov);
-        vault.startAuctionWithPrices(vaultId, start, end);
+        vault.startExitAuction(vaultId, end);
 
         skip(t1);
         uint256 first = vault.auctionPrice(vaultId);

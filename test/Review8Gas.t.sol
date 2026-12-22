@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {console2} from "forge-std/console2.sol";
+import {stdStorage, StdStorage} from "forge-std/Test.sol";
 import {Base} from "./Base.t.sol";
 import {Games} from "../src/Games.sol";
 import {Lottery} from "../src/Lottery.sol";
@@ -49,6 +50,8 @@ contract GasBurner {
 ///      build: first fee of a collection (budget, project share and points slots all empty), a payout
 ///      to a contract that burns its 50k of gas, and a curve that the notice has to restart.
 contract Review8GasTest is Base {
+    using stdStorage for StdStorage;
+
     Coordinator8 internal coordinator;
     ChainlinkVRFRandomness internal gamesAdapter;
     ChainlinkVRFRandomness internal lotteryAdapter;
@@ -90,8 +93,8 @@ contract Review8GasTest is Base {
     }
 
     function _noListener() internal {
-        vm.prank(gov);
-        treasury.setSpender(makeAddr("eoa"));
+        // the spender is permanent, so this measures a Treasury that never had one
+        stdstore.target(address(treasury)).sig("spender()").checked_write(makeAddr("eoa"));
     }
 
     function test_D_games_diceWin_burnerPlayer() public {

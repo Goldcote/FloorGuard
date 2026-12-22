@@ -96,6 +96,8 @@ abstract contract Base is Test {
         marketplace.setCollectionSupport(address(nft), true);
         vm.prank(gov);
         games.setCollectionSupport(address(nft), true);
+        vm.prank(gov);
+        vault.setPlayersCollection(address(nft), true);
         vm.deal(alice, 1_000 ether);
         vm.deal(bob, 1_000 ether);
         vm.deal(carol, 1_000 ether);

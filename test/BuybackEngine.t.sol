@@ -5,6 +5,7 @@ import {Base} from "./Base.t.sol";
 import {BuybackEngine} from "../src/BuybackEngine.sol";
 import {Treasury} from "../src/Treasury.sol";
 import {Vault} from "../src/Vault.sol";
+import {MockNFT} from "./mocks/MockNFT.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
 contract BuybackEngineTest is Base {
@@ -13,6 +14,15 @@ contract BuybackEngineTest is Base {
         // bid starts at 10 ETH, +10% a day, capped at 15 ETH, drops 5% after a fill
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 1_000, 500, true);
+        treasury.deposit{value: 100 ether}(address(nft));
+    }
+
+    /// A fresh collection with its own opening bid and 100 ETH, for tests that need other prices than
+    /// `setUp`: an open bid cannot be moved up.
+    function _openAnother(uint128 base, uint128 cap, uint16 growth, uint16 stepDown) internal {
+        nft = new MockNFT();
+        vm.prank(gov);
+        engine.configureBid(address(nft), base, cap, growth, stepDown, true);
         treasury.deposit{value: 100 ether}(address(nft));
     }
 
@@ -65,8 +75,7 @@ contract BuybackEngineTest is Base {
     /// The bid is never more than the budget can pay: a thin budget lowers the bid instead of
     /// leaving an unpayable one standing.
     function test_bid_isLimitedByTheBudget() public {
-        vm.prank(gov);
-        engine.configureBid(address(nft), 150 ether, 200 ether, 0, 1_000, true);
+        _openAnother(150 ether, 200 ether, 0, 1_000);
         assertEq(engine.curvePrice(address(nft)), 150 ether);
         assertEq(engine.currentBid(address(nft)), 100 ether);
 
@@ -94,8 +103,7 @@ contract BuybackEngineTest is Base {
     /// While the budget cannot cover the curve, the curve's rise does not count: money that arrives
     /// late or in a lump is spent from the base, not from an inflated bid.
     function test_curveRestartsWhenLateMoneyArrives() public {
-        vm.prank(gov);
-        engine.configureBid(address(nft), 150 ether, 300 ether, 1_000, 500, true);
+        _openAnother(150 ether, 300 ether, 1_000, 500);
         skip(5 days); // unfunded: the curve has drifted to 225 ETH while the budget is 100
         assertEq(engine.curvePrice(address(nft)), 225 ether);
 
@@ -111,8 +119,7 @@ contract BuybackEngineTest is Base {
 
     /// A deposit never lowers the bid: when the bid was the budget, the curve restarts from there.
     function test_curveRestartsFromTheOldBudgetWhenThatIsAboveTheBase() public {
-        vm.prank(gov);
-        engine.configureBid(address(nft), 80 ether, 300 ether, 1_000, 500, true);
+        _openAnother(80 ether, 300 ether, 1_000, 500);
         skip(5 days); // curve at 120 ETH, budget 100: the bid is 100
         assertEq(engine.currentBid(address(nft)), 100 ether);
         treasury.deposit{value: 1}(address(nft));
@@ -124,8 +131,7 @@ contract BuybackEngineTest is Base {
     /// dust out of a nearly empty budget.
     function test_noBuybackBelowTheMinimumBid() public {
         assertEq(engine.minBidOf(address(nft)), 1 ether); // a tenth of the 10 ETH base by default
-        vm.prank(gov);
-        engine.configureBid(address(nft), 100 ether, 200 ether, 0, 0, true);
+        _openAnother(100 ether, 200 ether, 0, 0);
         _mintApproved(alice, 1, address(engine));
         _mintApproved(alice, 2, address(engine));
         treasury.deposit{value: 0.5 ether}(address(nft)); // 100.5 ETH: one sale leaves 0.5 ETH
@@ -141,10 +147,9 @@ contract BuybackEngineTest is Base {
     /// In a market that has fallen, budget-limited sales pull the base down quickly enough that a later
     /// lump is not spent far above the market.
     function test_baseFollowsAFallingMarket() public {
-        vm.startPrank(gov);
-        engine.configureBid(address(nft), 100 ether, 200 ether, 1_000, 1_500, true);
+        _openAnother(100 ether, 200 ether, 1_000, 1_500);
+        vm.prank(gov);
         engine.setMinBid(address(nft), 100); // 1% of the base
-        vm.stopPrank();
         // the market is now 40 ETH and the budget arrives 40 ETH at a time
         vm.prank(address(engine));
         treasury.spend(address(nft), 60 ether, payable(address(0xdead)));
@@ -173,7 +178,7 @@ contract BuybackEngineTest is Base {
 
         vm.startPrank(gov);
         engine.setMinBid(address(nft), 0); // off, and it stays off through a reconfiguration
-        engine.configureBid(address(nft), 10 ether, 15 ether, 1_000, 500, true);
+        engine.configureBid(address(nft), 0.4 ether, 15 ether, 1_000, 500, true);
         assertEq(engine.minBidOf(address(nft)), 0);
         vm.expectRevert(BuybackEngine.InvalidConfig.selector);
         engine.setMinBid(address(nft), 10_001);
@@ -234,8 +239,7 @@ contract BuybackEngineTest is Base {
     function test_budgetsAreIsolatedPerCollection() public {
         address other = makeAddr("otherCollection");
         treasury.deposit{value: 5 ether}(other);
-        vm.prank(gov);
-        engine.configureBid(address(nft), 101 ether, 200 ether, 0, 0, true);
+        _openAnother(101 ether, 200 ether, 0, 0);
         // the other collection's 5 ETH does not raise this collection's bid
         assertEq(engine.currentBid(address(nft)), 100 ether);
         _mintApproved(alice, 1, address(engine));
@@ -252,10 +256,12 @@ contract BuybackEngineTest is Base {
         engine.configureBid(address(nft), 2 ether, 1 ether, 0, 0, true);
         vm.expectRevert(BuybackEngine.InvalidConfig.selector);
         engine.configureBid(address(nft), 1 ether, 1 ether, 0, 10_000, true);
+        vm.expectRevert(BuybackEngine.InvalidConfig.selector);
+        engine.configureBid(address(nft), 1 ether, 1 ether, 10_001, 0, true); // climbs too fast
         vm.stopPrank();
 
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vm.expectRevert(BuybackEngine.NotSteward.selector);
         engine.configureBid(address(nft), 1 ether, 1 ether, 0, 0, true);
     }
 
@@ -286,9 +292,9 @@ contract BuybackEngineTest is Base {
     {
         base = uint128(bound(base, 1 gwei, 1_000 ether));
         cap = uint128(bound(cap, base, 2_000 ether));
-        vm.prank(gov);
-        engine.configureBid(address(nft), base, cap, growth, 500, true);
-        vm.deal(address(this), 3_000 ether);
+        growth = uint16(bound(growth, 0, engine.MAX_GROWTH_BPS_PER_DAY()));
+        vm.deal(address(this), 3_100 ether);
+        _openAnother(base, cap, growth, 500);
         treasury.deposit{value: 3_000 ether}(address(nft)); // ample, so the curve is what is measured
 
         skip(t1);

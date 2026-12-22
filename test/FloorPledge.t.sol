@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Base} from "./Base.t.sol";
+import {FloorPledge} from "../src/FloorPledge.sol";
+import {FloorPledgeFactory} from "../src/FloorPledgeFactory.sol";
+import {IWETH, ITreasury} from "../src/interfaces/IFloorGuard.sol";
+import {MockWETH} from "./mocks/MockWETH.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+
+contract USD is ERC20("USD", "USD") {
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
+/// @dev Pays out the way many mint contracts do: with `transfer`, which gives 2,300 gas.
+contract OldMintContract {
+    function payOut(address payable to) external payable {
+        to.transfer(address(this).balance);
+    }
+}
+
+/// @dev A project wallet that refuses ETH until told otherwise, and can try to re-enter.
+contract PickyProject {
+    bool public accepts;
+    FloorPledge public target;
+
+    function set(bool accepts_, FloorPledge target_) external {
+        accepts = accepts_;
+        target = target_;
+    }
+
+    function create(FloorPledgeFactory factory, address collection, uint16 bps)
+        external
+        returns (FloorPledge)
+    {
+        return factory.create(collection, bps, 0);
+    }
+
+    function withdraw(FloorPledge pledge, address payable to) external {
+        pledge.withdraw(to);
+    }
+
+    receive() external payable {
+        if (!accepts) revert();
+        if (address(target) != address(0)) target.setPledge(10_000);
+    }
+}
+
+contract FloorPledgeTest is Base {
+    MockWETH internal weth;
+    FloorPledgeFactory internal factory;
+    FloorPledge internal pledge;
+    address internal team = makeAddr("team");
+
+    function setUp() public override {
+        super.setUp();
+        weth = new MockWETH();
+        factory = new FloorPledgeFactory(treasury, IWETH(address(weth)));
+        vm.prank(team);
+        pledge = factory.create(address(nft), 5_000, 0); // half to the floor
+        vm.deal(address(this), 1_000 ether);
+    }
+
+    function _send(uint256 amount) internal {
+        (bool ok,) = address(pledge).call{value: amount}("");
+        assertTrue(ok);
+    }
+
+    function _sendWrapped(uint256 amount) internal {
+        weth.deposit{value: amount}();
+        weth.transfer(address(pledge), amount);
+    }
+
+    /// Listings pay in ETH and accepted offers in WETH; both are split and end up as ETH.
+    function test_flush_splitsEthAndWethBetweenFloorAndProject() public {
+        _send(3 ether);
+        _sendWrapped(1 ether);
+        (uint256 floorPart, uint256 projectPart) = pledge.pending();
+        assertEq(floorPart, 2 ether);
+        assertEq(projectPart, 2 ether);
+
+        vm.prank(carol); // anyone
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 2 ether);
+        assertEq(team.balance, 2 ether);
+        assertEq(address(pledge).balance, 0);
+        assertEq(weth.balanceOf(address(pledge)), 0);
+        assertEq(pledge.totalToFloor(), 2 ether);
+        assertEq(pledge.totalToProject(), 2 ether);
+
+        pledge.flush(); // nothing new: nothing happens
+        assertEq(treasury.budgetOf(address(nft)), 2 ether);
+    }
+
+    /// The pledged share is buyback budget as it stands, even when the project also takes a part of
+    /// FloorGuard's own fees.
+    function test_flush_isNotCutByTheProjectShareOfFees() public {
+        vm.prank(gov);
+        treasury.setProjectShare(address(nft), team, 5_000);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        assertEq(treasury.owedTo(team), 0);
+    }
+
+    /// A pledge must accept money from contracts that send it with 2,300 gas, on the first payment too.
+    function test_receivesFromAContractThatUsesTransfer() public {
+        OldMintContract mint = new OldMintContract();
+        vm.cool(address(pledge));
+        mint.payOut{value: 2 ether}(payable(address(pledge)));
+        assertEq(address(pledge).balance, 2 ether);
+    }
+
+    function test_raisingAppliesAtOnce_andSplitsWhatIsHereUnderTheOldPledge() public {
+        _send(1 ether);
+        vm.prank(team);
+        pledge.setPledge(10_000);
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        assertEq(pledge.pledgeBps(), 10_000);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 1.5 ether);
+    }
+
+    function test_loweringWaitsOutItsNotice() public {
+        vm.prank(team);
+        pledge.setPledge(1_000);
+        assertEq(pledge.pledgeBps(), 5_000);
+        skip(30 days - 1);
+        assertEq(pledge.pledgeBps(), 5_000);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        skip(1);
+        assertEq(pledge.pledgeBps(), 1_000);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.6 ether);
+        // from the lower pledge, going back up is immediate again
+        vm.prank(team);
+        pledge.setPledge(2_000);
+        assertEq(pledge.pledgeBps(), 2_000);
+        skip(365 days);
+        assertEq(pledge.pledgeBps(), 2_000);
+    }
+
+    function test_anAnnouncedLoweringCanBeTakenBack() public {
+        vm.startPrank(team);
+        pledge.setPledge(1_000);
+        pledge.setPledge(5_000);
+        assertEq(pledge.nextPledgeAt(), 0);
+        skip(60 days);
+        assertEq(pledge.pledgeBps(), 5_000);
+
+        pledge.setPledge(1_000);
+        pledge.lockPledge(uint40(block.timestamp + 365 days)); // a lock takes it back too
+        assertEq(pledge.nextPledgeAt(), 0);
+        skip(60 days);
+        assertEq(pledge.pledgeBps(), 5_000);
+        vm.stopPrank();
+    }
+
+    function test_lockedPledgeCanOnlyGoUp() public {
+        vm.startPrank(team);
+        uint40 until = uint40(block.timestamp + 365 days);
+        pledge.lockPledge(until);
+        vm.expectRevert(abi.encodeWithSelector(FloorPledge.Locked.selector, until));
+        pledge.setPledge(4_999);
+        pledge.setPledge(6_000);
+        assertEq(pledge.pledgeBps(), 6_000);
+        vm.expectRevert(FloorPledge.InvalidLock.selector);
+        pledge.lockPledge(until); // never shorter, and not the same again
+        pledge.lockPledge(type(uint40).max);
+        skip(3_650 days);
+        vm.expectRevert(abi.encodeWithSelector(FloorPledge.Locked.selector, type(uint40).max));
+        pledge.setPledge(1);
+        vm.stopPrank();
+    }
+
+    function test_lockAtCreation() public {
+        uint40 until = uint40(block.timestamp + 180 days);
+        vm.prank(team);
+        FloorPledge locked = factory.create(address(nft), 3_000, until);
+        assertEq(locked.lockedUntil(), until);
+        vm.prank(team);
+        vm.expectRevert(abi.encodeWithSelector(FloorPledge.Locked.selector, until));
+        locked.setPledge(0);
+    }
+
+    /// A project wallet that cannot take ETH never holds up the floor's share.
+    function test_projectThatRefusesEthDoesNotBlockTheFloor() public {
+        PickyProject picky = new PickyProject();
+        pledge = picky.create(factory, address(nft), 4_000);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.4 ether);
+        assertEq(pledge.owedToProject(), 0.6 ether);
+
+        _send(1 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.8 ether);
+        assertEq(pledge.owedToProject(), 1.2 ether);
+
+        picky.withdraw(pledge, payable(bob));
+        assertEq(bob.balance, 1_001.2 ether);
+        assertEq(pledge.owedToProject(), 0);
+        vm.expectRevert(FloorPledge.NothingOwed.selector);
+        picky.withdraw(pledge, payable(bob));
+
+        _send(1 ether);
+        picky.set(true, FloorPledge(payable(address(0)))); // it can take ETH now
+        pledge.flush();
+        assertEq(address(picky).balance, 0.6 ether);
+    }
+
+    /// Re-entering from the payout fails, and only costs the project its automatic payout.
+    function test_projectCannotReenter() public {
+        PickyProject picky = new PickyProject();
+        pledge = picky.create(factory, address(nft), 4_000);
+        picky.set(true, pledge);
+        _send(1 ether);
+        pledge.flush();
+        assertEq(pledge.pledgeBps(), 4_000);
+        assertEq(pledge.owedToProject(), 0.6 ether);
+        assertEq(treasury.budgetOf(address(nft)), 0.4 ether);
+    }
+
+    function test_handingOverTheProjectSideTakesTwoSteps() public {
+        vm.prank(team);
+        pledge.transferProject(bob);
+        assertEq(pledge.project(), team);
+        vm.prank(carol);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.acceptProject();
+        vm.prank(bob);
+        pledge.acceptProject();
+        assertEq(pledge.project(), bob);
+        vm.prank(team);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.setPledge(6_000);
+    }
+
+    function test_onlyTheProjectControlsIt() public {
+        vm.startPrank(alice);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.setPledge(6_000);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.lockPledge(type(uint40).max);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.transferProject(alice);
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.withdraw(payable(alice));
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.rescueToken(IERC20(address(1)));
+        vm.expectRevert(FloorPledge.NotProject.selector);
+        pledge.rescueNft(IERC721(address(nft)), 1);
+        vm.stopPrank();
+    }
+
+    /// Other tokens go to the project; wrapped ETH cannot take that way round the pledge.
+    function test_rescue() public {
+        USD usd = new USD();
+        usd.mint(address(pledge), 100);
+        nft.mint(address(pledge), 77);
+        _sendWrapped(1 ether);
+        vm.startPrank(team);
+        pledge.rescueToken(usd);
+        assertEq(usd.balanceOf(team), 100);
+        pledge.rescueNft(nft, 77);
+        assertEq(nft.ownerOf(77), team);
+        vm.expectRevert(FloorPledge.UseFlush.selector);
+        pledge.rescueToken(IERC20(address(weth)));
+        vm.stopPrank();
+    }
+
+    function test_creation_validation() public {
+        vm.startPrank(team);
+        vm.expectRevert(FloorPledge.InvalidPledge.selector);
+        factory.create(address(nft), 0, 0);
+        vm.expectRevert(FloorPledge.InvalidPledge.selector);
+        factory.create(address(nft), 10_001, 0);
+        vm.expectRevert(FloorPledgeFactory.NotAContract.selector);
+        factory.create(address(0xbeef), 5_000, 0);
+        vm.expectRevert(FloorPledge.InvalidPledge.selector);
+        pledge.setPledge(10_001);
+        vm.stopPrank();
+        vm.expectRevert(FloorPledge.ZeroAddress.selector);
+        new FloorPledge(treasury, IWETH(address(weth)), address(nft), address(0), 5_000, 0);
+    }
+
+    function test_factoryListsPledgesNewestFirst() public {
+        assertTrue(factory.isPledge(address(pledge)));
+        assertFalse(factory.isPledge(address(this)));
+        address[] memory made = new address[](5);
+        made[0] = address(pledge);
+        for (uint256 i = 1; i < 5; ++i) {
+            made[i] = address(factory.create(address(nft), uint16(i), 0));
+        }
+        assertEq(factory.pledgeCountOf(address(nft)), 5);
+        address[] memory page = factory.pledgesOf(address(nft), 0, 2);
+        assertEq(page.length, 2);
+        assertEq(page[0], made[4]);
+        assertEq(page[1], made[3]);
+        page = factory.pledgesOf(address(nft), 3, 10);
+        assertEq(page.length, 2);
+        assertEq(page[0], made[1]);
+        assertEq(page[1], made[0]);
+        assertEq(factory.pledgesOf(address(nft), 5, 10).length, 0);
+        assertEq(factory.pledgesOf(address(nft), 50, 10).length, 0);
+    }
+
+    /// FloorGuard's own marketplace pays ERC-2981 royalties with a gas limit; a pledge fits in it.
+    function test_marketplaceRoyaltyReachesThePledge() public {
+        nft.setRoyalty(address(pledge), 500);
+        vm.prank(bob);
+        uint256 offerId =
+            marketplace.makeCollectionOffer{value: 10 ether}(address(nft), 1, block.timestamp + 1 days);
+        _mintApproved(alice, 1, address(marketplace));
+        vm.prank(alice);
+        marketplace.acceptOffer(offerId, 1, 0);
+        assertEq(address(pledge).balance, 0.5 ether);
+    }
+
+    /// Whatever arrives and whenever it is flushed, every wei goes to the floor or the project, and the
+    /// floor's part is the pledge in force.
+    function testFuzz_flush_conserves(uint96[6] memory ethIn, uint96[6] memory wethIn, uint16[6] memory bps)
+        public
+    {
+        vm.deal(address(this), type(uint128).max);
+        uint256 inTotal;
+        uint256 expectFloor;
+        for (uint256 i; i < 6; ++i) {
+            _send(ethIn[i]);
+            _sendWrapped(wethIn[i]);
+            uint256 amount = uint256(ethIn[i]) + wethIn[i];
+            inTotal += amount;
+            expectFloor += amount * pledge.pledgeBps() / 10_000;
+            vm.prank(team);
+            pledge.setPledge(uint16(bound(bps[i], 0, 10_000))); // flushes first
+            skip(uint256(bps[i]) % 40 days);
+        }
+        assertEq(treasury.budgetOf(address(nft)), expectFloor);
+        assertEq(team.balance, inTotal - expectFloor);
+        assertEq(address(pledge).balance, 0);
+        assertEq(pledge.totalToFloor() + pledge.totalToProject(), inTotal);
+    }
+}

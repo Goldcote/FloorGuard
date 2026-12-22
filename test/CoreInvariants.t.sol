@@ -208,13 +208,13 @@ contract CoreHandler is Test {
         ownerPriced[id] = false;
     }
 
-    function startAuctionWithPrices(uint256 seed, uint96 start, uint96 end, bool restart) external {
+    function startExitAuction(uint256 seed, uint96 end, bool restart) external {
         uint256 id = _holding(seed, restart ? Vault.Status.Auction : Vault.Status.Unlocked);
         if (id == 0) return;
-        uint256 e = bound(end, 1, 50 ether);
-        uint256 s = bound(start, e, 100 ether);
+        (uint256 opening,) = vault.auctionTerms(id);
+        uint256 e = bound(end, 1, opening);
         vm.prank(gov);
-        vault.startAuctionWithPrices(id, s, e);
+        vault.startExitAuction(id, e);
         ownerPriced[id] = true;
     }
 

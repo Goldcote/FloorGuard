@@ -414,7 +414,7 @@ contract RegressionsTest is Base {
         uint256 vaultId = _holdingBoughtAt10();
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
-        vault.startAuctionWithPrices(vaultId, 400 ether, 100 ether);
+        vault.startExitAuction(vaultId, 100 ether);
         vm.stopPrank();
         skip(60 days);
         _pushFloor(1 ether);
@@ -426,8 +426,8 @@ contract RegressionsTest is Base {
         assertEq(vault.auctionPrice(vaultId), 100 ether);
 
         vm.prank(gov);
-        vault.startAuctionWithPrices(vaultId, 50 ether, 5 ether); // the owner can
-        assertEq(vault.auctionPrice(vaultId), 50 ether);
+        vault.startExitAuction(vaultId, 5 ether); // the owner can
+        assertEq(vault.auctionPrice(vaultId), 208 ether); // it opens high again: 16 x 130% x 10 ETH
     }
 
     /// An auction cannot be restarted before its price has fallen to the reserve.
@@ -503,6 +503,7 @@ contract RegressionsTest is Base {
         _mintApproved(alice, 2, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(address(nft), 2, 0);
+        skip(7 days); // one unlock a week
         vm.startPrank(gov);
         vault.governanceUnlock(vaultId);
         uint256 second = vault.sendToRaffle(vaultId);
@@ -640,7 +641,8 @@ contract RegressionsTest is Base {
         assertEq(vault.unlockFloorOf(vaultId), 208 ether); // 16 x the 13 ETH unlock price
 
         vm.startPrank(gov);
-        vault.relock(vaultId, block.timestamp + 1 days);
+        vault.relock(vaultId, block.timestamp + 30 days);
+        skip(7 days); // one unlock a week
         vault.governanceUnlock(vaultId);
         vm.stopPrank();
         assertEq(vault.unlockFloorOf(vaultId), 0);

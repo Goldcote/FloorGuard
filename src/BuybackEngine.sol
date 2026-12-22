@@ -4,7 +4,8 @@ pragma solidity ^0.8.26;
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
-import {ITreasury, IVault, ISaleRecorder} from "./interfaces/IFloorGuard.sol";
+import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {ITreasury, IVault, ISaleRecorder, IStewards} from "./interfaces/IFloorGuard.sol";
 
 /// @title BuybackEngine
 /// @notice The protocol's standing floor bid. For each supported collection the engine quotes a bid that
@@ -13,7 +14,13 @@ import {ITreasury, IVault, ISaleRecorder} from "./interfaces/IFloorGuard.sol";
 ///         without needing a price oracle. The bid is never more than the collection's budget can pay,
 ///         and its rise only counts while the budget covers it. Purchases are paid from the
 ///         collection's Treasury budget and the NFT is locked in the Vault.
-contract BuybackEngine is Ownable2Step, ReentrancyGuard {
+///
+///         A collection's bid is run by its steward: whoever owns the NFT contract, or an account the
+///         protocol owner named for collections without a usable owner. No permission is needed to open
+///         one. Nobody, the protocol owner included, can make an open bid jump: it only climbs, at a
+///         public rate of at most doubling in a day, and any holder can sell into it on the way up. So
+///         no one can raise a bid for themselves and cash it in first.
+contract BuybackEngine is IStewards, IERC721Receiver, Ownable2Step, ReentrancyGuard {
     struct Bid {
         uint128 basePrice; // bid at `lastReset`
         uint128 maxPrice; // hard cap on the bid, the owner's guard against overpaying
@@ -43,6 +50,17 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
     uint256 public constant DEFAULT_MIN_BID_BPS = 1_000;
     /// @notice The smallest base an owner or guardian may set. Below a few wei the curve cannot grow.
     uint256 public constant MIN_BASE_PRICE = 1 gwei;
+    /// @notice The fastest a bid may climb: from its base to twice its base in a day.
+    uint256 public constant MAX_GROWTH_BPS_PER_DAY = 10_000;
+    /// @notice Wait before a newly opened bid buys anything, when the collection already has money. It
+    ///         gives everyone a day to see the terms, so a steward cannot open high and be the only one
+    ///         to sell.
+    uint256 public constant OPENING_NOTICE = 1 days;
+    mapping(address collection => uint256) public opensAt;
+    uint256 private constant OWNER_CALL_GAS = 50_000;
+    /// @notice An account the protocol owner named as steward of a collection, next to the NFT
+    ///         contract's own owner. For contracts that have no owner, or one that cannot make calls.
+    mapping(address collection => address) public appointedSteward;
     /// @notice May lower a collection's prices or pause it. Each call also restarts the curve, so the
     ///         guardian can hold a bid down, never raise it. Meant for a fast key that can react to a
     ///         falling market while the owner sits behind a timelock.
@@ -69,6 +87,7 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
     event GuardianSet(address guardian);
     event MinBidSet(address indexed collection, uint256 minBidBps);
     event BidLowered(address indexed collection, uint256 basePrice, uint256 maxPrice, bool active);
+    event StewardAppointed(address indexed collection, address steward);
 
     error InactiveCollection();
     error InvalidConfig();
@@ -79,6 +98,15 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
     error CooldownTooLong(uint256 maxCooldown);
     error NotTreasury();
     error NotGuardian();
+    error NotSteward();
+    error BidCannotJump(uint256 highestBase);
+    error MinPriceRequired();
+    error NotOpenYet(uint256 opensAt);
+
+    modifier onlySteward(address collection) {
+        if (msg.sender != owner() && !isSteward(collection, msg.sender)) revert NotSteward();
+        _;
+    }
 
     constructor(address owner_, ITreasury treasury_, IVault vault_) Ownable(owner_) {
         treasury = treasury_;
@@ -104,7 +132,7 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
     /// @notice Whether a sale into the bid would go through right now.
     function isFillable(address collection) external view returns (bool) {
         uint256 bid = currentBid(collection);
-        if (bid == 0 || bid < minBidOf(collection)) return false;
+        if (bid == 0 || bid < minBidOf(collection) || block.timestamp < opensAt[collection]) return false;
         return
             lastFillAt[collection] == 0
                 || block.timestamp >= lastFillAt[collection] + fillCooldownOf[collection];
@@ -118,8 +146,33 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
         nonReentrant
         returns (uint256 vaultId)
     {
+        return _sell(collection, tokenId, msg.sender, msg.sender, minPrice);
+    }
+
+    /// @notice Sell by sending the token here: `safeTransferFrom(you, engine, tokenId, data)`, where
+    ///         `data` is the lowest price you accept, ABI-encoded as one uint256. One transaction, no
+    ///         approval. Many collections that enforce royalties let owners move their own tokens but
+    ///         stop contracts from pulling them; for those this is the only way to sell.
+    /// @dev The caller is the collection. A contract that lies about having received a token can only
+    ///      reach a bid opened for that same contract, and that bid's own budget. A transfer without a
+    ///      price reverts, so a token sent by mistake is not sold.
+    function onERC721Received(address, address from, uint256 tokenId, bytes calldata data)
+        external
+        nonReentrant
+        returns (bytes4)
+    {
+        if (data.length != 32) revert MinPriceRequired();
+        _sell(msg.sender, tokenId, address(this), from, abi.decode(data, (uint256)));
+        return IERC721Receiver.onERC721Received.selector;
+    }
+
+    function _sell(address collection, uint256 tokenId, address holder, address seller, uint256 minPrice)
+        private
+        returns (uint256 vaultId)
+    {
         Bid storage bid = bids[collection];
         if (!bid.active) revert InactiveCollection();
+        if (block.timestamp < opensAt[collection]) revert NotOpenYet(opensAt[collection]);
         uint256 readyAt = lastFillAt[collection] + fillCooldownOf[collection];
         if (lastFillAt[collection] != 0 && block.timestamp < readyAt) revert FillCooldown(readyAt);
         lastFillAt[collection] = block.timestamp;
@@ -139,15 +192,15 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
         bid.basePrice = uint128(newBase == 0 ? 1 : newBase);
         bid.lastReset = uint40(block.timestamp);
 
-        IERC721(collection).transferFrom(msg.sender, address(vault), tokenId);
+        IERC721(collection).transferFrom(holder, address(vault), tokenId);
         vaultId = vault.registerDeposit(collection, tokenId, price);
-        treasury.spend(collection, price, payable(msg.sender));
+        treasury.spend(collection, price, payable(seller));
 
         if (address(saleRecorder) != address(0)) {
             // price reporting is best effort and must never block a buyback
             try saleRecorder.recordSale(collection, price) {} catch {}
         }
-        emit Buyback(collection, tokenId, msg.sender, price, vaultId);
+        emit Buyback(collection, tokenId, seller, price, vaultId);
     }
 
     /// @notice Called by the Treasury whenever a collection's budget grows. If the budget could not
@@ -168,7 +221,12 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
         }
     }
 
-    /// @notice Set or update a collection's bid curve. Restarts the curve at `basePrice`.
+    /// @notice Open a collection's bid, or change it. Restarts the curve at `basePrice`. For the
+    ///         collection's steward and the protocol owner.
+    /// @dev The first call opens the bid wherever the steward likes, so look at `bids` before funding a
+    ///      collection. If it already has money, the first sale waits for `OPENING_NOTICE`. From then on
+    ///      the base cannot be set above the bid as it stands; a higher bid is reached only by climbing.
+    ///      Lowering takes effect at once.
     function configureBid(
         address collection,
         uint128 basePrice,
@@ -176,9 +234,18 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
         uint16 growthBpsPerDay,
         uint16 stepDownBps,
         bool active
-    ) external onlyOwner {
-        if (basePrice < MIN_BASE_PRICE || basePrice > maxPrice || stepDownBps >= BPS) {
-            revert InvalidConfig();
+    ) external onlySteward(collection) {
+        if (
+            basePrice < MIN_BASE_PRICE || basePrice > maxPrice || stepDownBps >= BPS
+                || growthBpsPerDay > MAX_GROWTH_BPS_PER_DAY
+        ) revert InvalidConfig();
+        Bid memory old = bids[collection];
+        if (old.lastReset != 0) {
+            uint256 standing = currentBid(collection);
+            uint256 highestBase = standing > old.basePrice ? standing : old.basePrice;
+            if (basePrice > highestBase) revert BidCannotJump(highestBase);
+        } else if (treasury.budgetOf(collection) != 0) {
+            opensAt[collection] = block.timestamp + OPENING_NOTICE;
         }
         bids[collection] = Bid({
             basePrice: basePrice,
@@ -195,7 +262,7 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
 
     /// @notice Set the minimum time between two buybacks of a collection. It must be short enough that
     ///         the bid cannot grow back past its last price before the next sale is allowed.
-    function setFillCooldown(address collection, uint256 cooldown) external onlyOwner {
+    function setFillCooldown(address collection, uint256 cooldown) external onlySteward(collection) {
         _checkCooldown(collection, cooldown);
         fillCooldownOf[collection] = cooldown;
         emit FillCooldownSet(collection, cooldown);
@@ -223,11 +290,33 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Set the minimum bid as a share of the base. Zero turns it off.
-    function setMinBid(address collection, uint256 minBidBps) external onlyOwner {
+    function setMinBid(address collection, uint256 minBidBps) external onlySteward(collection) {
         if (minBidBps > BPS) revert InvalidConfig();
         minBidBpsOf[collection] = minBidBps;
         _minBidSet[collection] = true;
         emit MinBidSet(collection, minBidBps);
+    }
+
+    /// @notice Name a steward for a collection whose own contract has no owner that can act. It does not
+    ///         take anything from the NFT contract's owner, who stays a steward. Zero removes it.
+    function appointSteward(address collection, address steward) external onlyOwner {
+        appointedSteward[collection] = steward;
+        emit StewardAppointed(collection, steward);
+    }
+
+    /// @inheritdoc IStewards
+    function isSteward(address collection, address account) public view returns (bool) {
+        if (account == address(0)) return false;
+        return account == appointedSteward[collection] || account == collectionOwner(collection);
+    }
+
+    /// @notice What the NFT contract's own `owner()` returns, or zero if it has none.
+    function collectionOwner(address collection) public view returns (address) {
+        (bool ok, bytes memory data) =
+            collection.staticcall{gas: OWNER_CALL_GAS}(abi.encodeCall(this.owner, ()));
+        if (!ok || data.length != 32) return address(0);
+        uint256 raw = abi.decode(data, (uint256));
+        return raw > type(uint160).max ? address(0) : address(uint160(raw));
     }
 
     function setGuardian(address guardian_) external onlyOwner {
@@ -243,7 +332,9 @@ contract BuybackEngine is Ownable2Step, ReentrancyGuard {
         emit SaleRecorderSet(address(saleRecorder_));
     }
 
+    /// @dev A paused bid does not climb, so nothing builds up while nobody can sell into it.
     function _curve(Bid memory bid) private view returns (uint256) {
+        if (!bid.active) return bid.basePrice;
         uint256 elapsed = block.timestamp - bid.lastReset;
         uint256 price =
             bid.basePrice + uint256(bid.basePrice) * bid.growthBpsPerDay * elapsed / (BPS * 1 days);

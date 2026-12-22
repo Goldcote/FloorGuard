@@ -736,8 +736,8 @@ contract SystemHandler is Test {
             uint256 id = _holdingIn(s1, s3 % 3 == 0 ? Vault.Status.Auction : Vault.Status.Unlocked);
             uint256 end = bound(s3 >> 8, 0.05 ether, 3 ether);
             vm.prank(gov);
-            try vault.startAuctionWithPrices(id, end * bound(s3 >> 200, 1, 20), end) {
-                _hit("vault.startAuctionWithPrices");
+            try vault.startExitAuction(id, end) {
+                _hit("vault.startExitAuction");
             } catch {}
         } else if (op == 4) {
             uint256 id = _holdingIn(s1, Vault.Status.Auction);
