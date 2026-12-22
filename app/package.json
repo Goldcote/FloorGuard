@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "sync": "node scripts/sync-contracts.mjs",
+    "site": "node scripts/site.ts",
     "test": "vitest run"
   },
   "dependencies": {
