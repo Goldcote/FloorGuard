@@ -30,10 +30,11 @@ import {
 ///         five by default) is set aside for players: it is locked for `PLAYERS_LOCK` and then anyone can
 ///         send it to the vault raffle, where points holders compete for it.
 ///
-///         An NFT leaves the Vault in one of two ways: it is sold in a public auction that opens at 16
-///         times what it cost or more and falls in the open, or it goes to the raffle. The engine and
-///         the raffle are set once, for good, and there is no function that sends an NFT to an address of
-///         the owner's choice.
+///         An NFT leaves the Vault in one of two ways. It is sold in a public auction, announced a day
+///         ahead, that opens at 16 times what it cost or more and falls in the open. Or it goes to the
+///         raffle, once there is one. The engine and the raffle are set once, for good. Until a raffle is
+///         set, auctions are the only way out; from then on, whoever decides who earns points in it also
+///         decides who can win.
 contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     enum Status {
         None,
@@ -101,8 +102,9 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     uint256 public constant FLOOR_SAMPLES = 30;
     uint256 public constant MIN_FLOOR_SAMPLES = 15;
 
-    /// @notice At most `RELEASE_CAP_BPS` of a collection's holdings (and at least one) can unlock in
-    ///         any `RELEASE_PERIOD`, so there is never a cliff of supply.
+    /// @notice At most `RELEASE_CAP_BPS` of a collection's holdings (and at least one) can unlock in one
+    ///         `RELEASE_PERIOD`, so there is never a cliff of supply. A period starts with its first
+    ///         unlock, so the last of one and the first of the next can come close together.
     uint256 public constant RELEASE_PERIOD = 7 days;
     uint256 public constant RELEASE_CAP_BPS = 500;
 
@@ -116,11 +118,14 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     ///         by buyers competing on the way down, not by where the auction starts.
     uint256 public constant AUCTION_START_MULTIPLE = 16;
     uint256 public constant AUCTION_HALF_LIFE = 1 days;
+    /// @notice Time between an auction being started and its opening, when it can first be bought. Nobody,
+    ///         whoever started it, can start and buy before others have seen it.
+    uint256 public constant AUCTION_NOTICE = 1 days;
     /// @notice An unsold auction rests at its end price for at least this long, and up to twice as long,
     ///         before it can be restarted.
     uint256 public constant AUCTION_RESTART_DWELL = 1 days;
-    /// @notice Time for a price opening at 16 times its reserve to fall to the reserve. An auction that
-    ///         opens higher, because of the floor recorded at unlock, takes longer.
+    /// @notice Time from the opening for a price of 16 times the reserve to fall to the reserve. An
+    ///         auction that opens higher, because of the floor recorded at unlock, takes longer.
     uint256 public constant AUCTION_DURATION = 4 days;
 
     ITreasury public immutable treasury;
@@ -129,6 +134,8 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     IFloorOracle public oracle;
     /// @notice Where prizes go. Set once.
     IVaultRaffle public raffle;
+    /// @notice The highest reserve that can be set. Sixteen times it still fits an auction's price.
+    uint256 public constant MAX_MIN_RESERVE = type(uint128).max / AUCTION_START_MULTIPLE;
     /// @notice Oracle prices older than this are rejected.
     uint256 public maxOracleAge = 3 days;
 
@@ -505,16 +512,16 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     ///         recorded at unlock, 130% of the purchase price for a governance unlock), the oracle floor
     ///         if there is a fresh one, and the collection's `minReserveOf`. The auction opens at 16 times
     ///         the reserve, or 16 times the floor seen at unlock if that is higher, and the sale price is
-    ///         found on the way down, so a manipulated oracle cannot make the Vault sell cheaply. The
-    ///         owner may start an auction as soon as the holding is unlocked; anyone may once the
-    ///         governance window has passed. An auction that has fallen to its reserve without a buyer can
-    ///         be restarted by anyone.
+    ///         found on the way down, so a manipulated oracle cannot make the Vault sell cheaply. Buying
+    ///         starts `AUCTION_NOTICE` later. The owner may start an auction as soon as the holding is
+    ///         unlocked; anyone may once the governance window has passed. An auction that has fallen to
+    ///         its reserve without a buyer can be restarted by anyone.
     function startAuction(uint256 vaultId) external {
         Holding memory h = holdings[vaultId];
         _checkAuctionable(vaultId, h);
         if (h.status == Status.Unlocked && msg.sender != owner()) {
-            uint256 opensAt = h.unlockedAt + GOVERNANCE_WINDOW;
-            if (block.timestamp < opensAt) revert GovernanceWindowOpen(opensAt);
+            uint256 windowEnds = h.unlockedAt + GOVERNANCE_WINDOW;
+            if (block.timestamp < windowEnds) revert GovernanceWindowOpen(windowEnds);
         }
         (uint256 opening, uint256 reserve) = auctionTerms(vaultId);
         isOwnerPriced[vaultId] = false;
@@ -544,13 +551,14 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
         opening = (seen > reserve ? seen : reserve) * AUCTION_START_MULTIPLE;
     }
 
-    /// @notice Current auction price: halves every `AUCTION_HALF_LIFE`, falling linearly within each
-    ///         half-life, and never goes below the end price.
+    /// @notice Current auction price: stands at the opening price until the auction opens, then halves
+    ///         every `AUCTION_HALF_LIFE`, falling linearly within each half-life, and never goes below the
+    ///         end price.
     function auctionPrice(uint256 vaultId) public view returns (uint256) {
         Status status = holdings[vaultId].status;
         if (status != Status.Auction) revert WrongStatus(status);
         Auction memory a = auctions[vaultId];
-        uint256 elapsed = block.timestamp - a.startTime;
+        uint256 elapsed = block.timestamp > a.startTime ? block.timestamp - a.startTime : 0;
         uint256 halvings = elapsed / AUCTION_HALF_LIFE;
         if (halvings >= 128) return a.endPrice;
         uint256 price = uint256(a.startPrice) >> halvings;
@@ -571,10 +579,12 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
         emit AuctionCancelled(vaultId);
     }
 
-    /// @notice Buy an auctioned NFT at the current price. `msg.value` is the most the buyer will pay;
-    ///         anything above the price is refunded.
+    /// @notice Buy an auctioned NFT at the current price, once the auction has opened. `msg.value` is the
+    ///         most the buyer will pay; anything above the price is refunded.
     function buy(uint256 vaultId) external payable nonReentrant {
         uint256 price = auctionPrice(vaultId);
+        uint256 opensAt = auctions[vaultId].startTime;
+        if (block.timestamp < opensAt) revert TooEarly(opensAt);
         if (msg.value < price) revert PriceNotMet(price, msg.value);
 
         Holding storage h = holdings[vaultId];
@@ -620,7 +630,9 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
         if (endPrice == 0 || startPrice < endPrice || startPrice > type(uint128).max) revert InvalidPrices();
         holdings[vaultId].status = Status.Auction;
         auctions[vaultId] = Auction({
-            startPrice: uint128(startPrice), endPrice: uint128(endPrice), startTime: uint40(block.timestamp)
+            startPrice: uint128(startPrice),
+            endPrice: uint128(endPrice),
+            startTime: uint40(block.timestamp + AUCTION_NOTICE)
         });
         emit AuctionStarted(vaultId, startPrice, endPrice);
     }
@@ -653,6 +665,7 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
         if (msg.sender != owner() && !IStewards(engine).isSteward(collection, msg.sender)) {
             revert NotSteward();
         }
+        if (minReserve > MAX_MIN_RESERVE) revert InvalidPrices();
         minReserveOf[collection] = minReserve;
         emit MinReserveSet(collection, minReserve);
     }

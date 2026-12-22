@@ -12,6 +12,8 @@ contract FloorPledgeFactory {
     IWETH public immutable weth;
 
     mapping(address => bool) public isPledge;
+    /// @notice How many pledges an account has created.
+    mapping(address creator => uint256) public createdBy;
     mapping(address collection => address[]) private _pledgesOf;
 
     event PledgeCreated(
@@ -31,6 +33,9 @@ contract FloorPledgeFactory {
 
     /// @notice Create a pledge to `collection`, controlled by the caller. Anyone may pledge to any
     ///         collection; whether a pledge comes from the project itself shows in who controls it.
+    /// @dev The address depends only on the caller, how many pledges the caller made before, and the terms.
+    ///      So a transaction prepared in advance that also points royalties at the new pledge cannot be
+    ///      made to point at somebody else's.
     /// @param pledgeBps Share of income that goes to the floor, in basis points.
     /// @param lockedUntil The pledge cannot be lowered before this time. Zero for no lock.
     function create(address collection, uint16 pledgeBps, uint40 lockedUntil)
@@ -38,7 +43,8 @@ contract FloorPledgeFactory {
         returns (FloorPledge pledge)
     {
         if (collection.code.length == 0) revert NotAContract();
-        pledge = new FloorPledge(treasury, weth, collection, msg.sender, pledgeBps, lockedUntil);
+        bytes32 salt = keccak256(abi.encode(msg.sender, createdBy[msg.sender]++));
+        pledge = new FloorPledge{salt: salt}(treasury, weth, collection, msg.sender, pledgeBps, lockedUntil);
         isPledge[address(pledge)] = true;
         _pledgesOf[collection].push(address(pledge));
         emit PledgeCreated(collection, msg.sender, address(pledge), pledgeBps, lockedUntil);

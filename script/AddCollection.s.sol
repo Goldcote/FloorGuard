@@ -15,22 +15,25 @@ import {Lottery} from "../src/Lottery.sol";
 /// @notice Onboards an NFT collection in one run, the optional modules included.
 ///
 /// A project does not need this script to open its own floor bid: the owner of the NFT contract calls
-/// `BuybackEngine.configureBid`, `setMinBid` and `Vault.setMinReserve` itself. What needs the protocol
-/// owner is everything else here, so run it before ownership is handed to a multisig or timelock, or
-/// have that owner submit the same calls. Licence tiers are set separately with
-/// `IPLicenseManager.setTier`. Parts that are not deployed are skipped.
+/// `BuybackEngine.configureBid` and `Vault.setMinReserve` itself. What needs the protocol owner is
+/// everything else here, so run it before ownership is handed to a multisig or timelock, or have that
+/// owner submit the same calls. Licence tiers are set separately with `IPLicenseManager.setTier`. Parts
+/// that are not deployed are skipped.
+///
+/// Support a collection in the marketplace, games or prediction markets only if it is widely held: whoever
+/// holds most of one can get the fees back through its bid and keep the points.
 ///
 /// Environment:
 ///   COLLECTION           the ERC-721 contract
-///   BID_BASE             starting floor bid in wei; set it below the current floor. An open bid can
-///                        only be lowered by hand, never raised, so do not start above the market.
+///   BID_BASE             in wei: near the current floor, or a little below. The bid opens at 0.0001 ETH and
+///                        doubles every six hours until it is there or somebody sells.
 ///   BID_MAX              hard cap on the floor bid in wei
-///   BID_GROWTH_BPS_DAY   daily rise of the bid in basis points (default 1000 = 10%, at most 10000)
+///   BID_GROWTH_BPS_DAY   daily rise above the base in basis points (default 1000 = 10%, at most 5000)
 ///   BID_STEP_DOWN_BPS    drop after each fill in basis points (default 1500 = 15%)
 ///   MIN_AUCTION_RESERVE  in wei: the lowest reserve for vault auctions of this collection. Required:
 ///                        it is the protection against a manipulated oracle and a cheaply bought token.
-///   MIN_BID_BPS          optional: no buyback below this share of the current base (default 1000 = 10%)
-///   PLAYERS_SHARE        optional (default false): one in five purchases goes to the points raffle
+///   PLAYERS_SHARE        optional (default false): one in five purchases goes to the points raffle, if
+///                        there is one
 ///   PROJECT_RECIPIENT    optional: address that receives the project's share of FloorGuard's own fees
 ///   PROJECT_SHARE_BPS    optional: that share in basis points, at most 5000
 ///   ENABLE_PREDICTIONS   optional (default false). Only enable with a trustworthy oracle price.
@@ -57,8 +60,6 @@ contract AddCollection is Script {
         );
         // Required: without it a holding bought cheaply could later be auctioned cheaply.
         vault.setMinReserve(collection, vm.envUint("MIN_AUCTION_RESERVE"));
-        uint256 minBidBps = vm.envOr("MIN_BID_BPS", uint256(0));
-        if (minBidBps != 0) engine.setMinBid(collection, minBidBps);
         if (vm.envOr("PLAYERS_SHARE", false)) vault.setPlayersCollection(collection, true);
         address projectRecipient = vm.envOr("PROJECT_RECIPIENT", address(0));
         if (projectRecipient != address(0)) {

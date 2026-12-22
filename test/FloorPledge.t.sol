@@ -131,15 +131,25 @@ contract FloorPledgeTest is Base {
         pledge.setPledge(1_000);
         assertEq(pledge.pledgeBps(), 5_000);
         skip(30 days - 1);
-        assertEq(pledge.pledgeBps(), 5_000);
         _send(1 ether);
         pledge.flush();
         assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        assertEq(pledge.pledgeBps(), 5_000);
+
+        // This ETH arrives under the old pledge. That the notice ends before anyone sends it on does not
+        // make the project's part of it any larger.
+        _send(1 ether);
         skip(1);
+        (uint256 toFloor,) = pledge.pending();
+        assertEq(toFloor, 0.5 ether);
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 1 ether);
+
         assertEq(pledge.pledgeBps(), 1_000);
+        assertEq(pledge.nextPledgeAt(), 0);
         _send(1 ether);
         pledge.flush();
-        assertEq(treasury.budgetOf(address(nft)), 0.6 ether);
+        assertEq(treasury.budgetOf(address(nft)), 1.1 ether);
         // from the lower pledge, going back up is immediate again
         vm.prank(team);
         pledge.setPledge(2_000);
@@ -162,6 +172,19 @@ contract FloorPledgeTest is Base {
         skip(60 days);
         assertEq(pledge.pledgeBps(), 5_000);
         vm.stopPrank();
+    }
+
+    /// A lock after the notice is over keeps the lower pledge, and what is waiting is split under the old
+    /// one first.
+    function test_lockingAfterTheNoticeKeepsTheLowerPledge() public {
+        vm.prank(team);
+        pledge.setPledge(1_000);
+        _send(1 ether);
+        skip(30 days);
+        vm.prank(team);
+        pledge.lockPledge(type(uint40).max);
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        assertEq(pledge.pledgeBps(), 1_000);
     }
 
     function test_lockedPledgeCanOnlyGoUp() public {
@@ -261,7 +284,8 @@ contract FloorPledgeTest is Base {
         vm.stopPrank();
     }
 
-    /// Other tokens go to the project; wrapped ETH cannot take that way round the pledge.
+    /// Other tokens go to the project; wrapped ETH cannot take that way round the pledge. An ERC-721
+    /// transfer and an ERC-20 transfer are the same call, so the NFT door is shut for it too.
     function test_rescue() public {
         USD usd = new USD();
         usd.mint(address(pledge), 100);
@@ -272,9 +296,46 @@ contract FloorPledgeTest is Base {
         assertEq(usd.balanceOf(team), 100);
         pledge.rescueNft(nft, 77);
         assertEq(nft.ownerOf(77), team);
-        vm.expectRevert(FloorPledge.UseFlush.selector);
+        vm.expectRevert(FloorPledge.WethIsPledged.selector);
         pledge.rescueToken(IERC20(address(weth)));
+        vm.expectRevert(FloorPledge.WethIsPledged.selector);
+        pledge.rescueNft(IERC721(address(weth)), 1 ether);
         vm.stopPrank();
+        pledge.flush();
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+    }
+
+    /// A pledge named as the recipient of a project's share of FloorGuard's own fees collects it.
+    function test_flush_collectsAProjectShare() public {
+        vm.prank(gov);
+        treasury.setProjectShare(address(nft), address(pledge), 5_000);
+        treasury.depositFee{value: 1 ether}(address(nft)); // half is the project's
+        assertEq(treasury.budgetOf(address(nft)), 0.5 ether);
+        (uint256 toFloor, uint256 toProject) = pledge.pending();
+        assertEq(toFloor, 0.25 ether);
+        assertEq(toProject, 0.25 ether);
+        pledge.flush();
+        assertEq(treasury.owedTo(address(pledge)), 0);
+        assertEq(treasury.budgetOf(address(nft)), 0.75 ether);
+        assertEq(team.balance, 0.25 ether);
+    }
+
+    /// Nobody can take the address a project expects its next pledge to have. A script that creates a pledge
+    /// and points royalties at it works the address out in advance.
+    function test_aPledgesAddressDependsOnlyOnItsCreator() public {
+        uint256 state = vm.snapshotState();
+        vm.prank(team);
+        address expected = address(factory.create(address(nft), 7_000, 0));
+        vm.revertToState(state);
+
+        vm.startPrank(bob);
+        address first = address(factory.create(address(nft), 7_000, 0));
+        address second = address(factory.create(address(nft), 7_000, 0));
+        vm.stopPrank();
+        assertTrue(first != expected && second != expected && first != second);
+        assertEq(factory.createdBy(bob), 2);
+        vm.prank(team);
+        assertEq(address(factory.create(address(nft), 7_000, 0)), expected);
     }
 
     function test_creation_validation() public {
@@ -338,7 +399,7 @@ contract FloorPledgeTest is Base {
             _sendWrapped(wethIn[i]);
             uint256 amount = uint256(ethIn[i]) + wethIn[i];
             inTotal += amount;
-            expectFloor += amount * pledge.pledgeBps() / 10_000;
+            expectFloor += amount * pledge.pledgeBps() / 10_000; // the pledge it arrived under
             vm.prank(team);
             pledge.setPledge(uint16(bound(bps[i], 0, 10_000))); // flushes first
             skip(uint256(bps[i]) % 40 days);

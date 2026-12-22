@@ -10,7 +10,9 @@ import {FloorPledge} from "../../src/FloorPledge.sol";
 import {FloorPledgeFactory} from "../../src/FloorPledgeFactory.sol";
 import {FloorSweeper, IFlashLender} from "../../src/periphery/FloorSweeper.sol";
 import {SalesFloorOracle} from "../../src/oracles/SalesFloorOracle.sol";
-import {IWETH} from "../../src/interfaces/IFloorGuard.sol";
+import {ChainlinkVRFRandomness, IVRFCoordinatorV2Plus} from "../../src/randomness/ChainlinkVRFRandomness.sol";
+import {IWETH, IRandomnessConsumer} from "../../src/interfaces/IFloorGuard.sol";
+import {WETH9Code} from "../mocks/WETH9Code.sol";
 
 /// @dev The parts of Seaport 1.6 the tests use.
 interface ISeaport {
@@ -93,9 +95,19 @@ interface ITransferValidator {
     function addAccountsToList(uint48 id, uint8 listType, address[] calldata accounts) external;
 }
 
+/// @dev The subscription side of Chainlink's VRF v2.5 coordinator.
+interface ISubscriptions {
+    error InvalidConsumer(uint256 subId, address consumer);
+
+    function createSubscription() external returns (uint256 subId);
+    function addConsumer(uint256 subId, address consumer) external;
+    function fundSubscriptionWithNative(uint256 subId) external payable;
+    function pendingRequestExists(uint256 subId) external view returns (bool);
+}
+
 /// @notice FloorGuard against the real contracts on a copy of Ethereum mainnet: Seaport 1.6 (OpenSea),
-///         WETH, Morpho Blue, and real collections with their real transfer rules. Skipped unless an
-///         endpoint is given:
+///         WETH, Morpho Blue, Chainlink VRF, and real collections with their real transfer rules. Skipped
+///         unless an endpoint is given:
 ///
 ///             MAINNET_RPC_URL=<url> forge test --match-path test/fork/Mainnet.t.sol -vv
 contract MainnetForkTest is Test {
@@ -108,6 +120,9 @@ contract MainnetForkTest is Test {
     IFlashLender internal constant MORPHO = IFlashLender(0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb);
     ITransferValidator internal constant VALIDATOR =
         ITransferValidator(0x721C008fdff27BF06E7E123956E2Fe03B63342e3);
+    address internal constant VRF_COORDINATOR = 0xD7f86b4b8Cae7D942340FF628F82735b7a20893a;
+    bytes32 internal constant VRF_200_GWEI =
+        0x8077df514608a09f83e4e8d300645594e5d7234665448ba83f51a50f842bd3d9;
 
     address internal constant MILADY = 0x5Af0D9827E0c53E4799BB226655A1de152A425a5;
     address internal constant GOOD_VIBES_CLUB = 0xB8Ea78fcaCEf50d41375E44E6814ebbA36Bb33c4; // enforces royalties
@@ -147,9 +162,7 @@ contract MainnetForkTest is Test {
     /// into the bid and keeps the difference. The royalty lands in the pledge and becomes the next bid.
     function test_openSeaListingIsSweptWithoutCapital_andItsRoyaltyRefillsTheFloor() public {
         address steward = _steward(MILADY);
-        vm.prank(steward);
-        engine.configureBid(MILADY, 1 ether, 2 ether, 1_000, 1_500, true);
-        treasury.deposit{value: 1 ether}(MILADY);
+        _openBid(MILADY, 1 ether);
         vm.prank(steward);
         FloorPledge pledge = factory.create(MILADY, 10_000, 0);
 
@@ -193,6 +206,7 @@ contract MainnetForkTest is Test {
 
     /// An accepted offer pays the creator in WETH; the pledge turns it into budget too.
     function test_royaltyPaidInRealWeth() public {
+        assertEq(address(WETH).codehash, keccak256(WETH9Code.CODE)); // what the other tests run against
         vm.prank(_steward(MILADY));
         FloorPledge pledge = factory.create(MILADY, 5_000, 0);
         WETH.deposit{value: 1 ether}();
@@ -207,9 +221,7 @@ contract MainnetForkTest is Test {
     /// work there. Sending the token works, with nothing to set up.
     function test_royaltyEnforcingCollection_sellsBySending() public {
         address c = GOOD_VIBES_CLUB;
-        vm.prank(_steward(c));
-        engine.configureBid(c, 0.1 ether, 1 ether, 1_000, 1_500, true);
-        treasury.deposit{value: 1 ether}(c);
+        _openBid(c, 0.1 ether);
         (address holder, uint256 tokenId) = _walletHolder(c, 1);
 
         vm.startPrank(holder);
@@ -230,9 +242,7 @@ contract MainnetForkTest is Test {
     function test_strictCollection_worksOnceTheProjectAllowsUs() public {
         address c = 0x307AF7d28AfEE82092aA95D35644898311CA5360; // Chimpers
         address steward = _steward(c);
-        vm.prank(steward);
-        engine.configureBid(c, 0.1 ether, 1 ether, 1_000, 1_500, true);
-        treasury.deposit{value: 1 ether}(c);
+        _openBid(c, 0.1 ether);
         (address holder, uint256 tokenId) = _walletHolder(c, 1);
 
         vm.prank(holder);
@@ -255,7 +265,44 @@ contract MainnetForkTest is Test {
         _auctionTo(1, makeAddr("buyer"), c, tokenId);
     }
 
+    /// The vault's daily draw asks Chainlink's own coordinator, paid in ETH. Its answer is stood in for: only
+    /// their oracles can make one.
+    function test_theDailyDrawIsAcceptedByChainlink() public {
+        ISubscriptions subscriptions = ISubscriptions(VRF_COORDINATOR);
+        uint256 id = subscriptions.createSubscription();
+        subscriptions.fundSubscriptionWithNative{value: 1 ether}(id);
+        ChainlinkVRFRandomness adapter = new ChainlinkVRFRandomness(
+            gov, IVRFCoordinatorV2Plus(VRF_COORDINATOR), IRandomnessConsumer(address(vault)), VRF_200_GWEI, id
+        );
+        vm.prank(gov);
+        vault.setRandomness(adapter);
+        // the step a deployer forgets: every adapter must be added to the subscription
+        vm.expectRevert(abi.encodeWithSelector(ISubscriptions.InvalidConsumer.selector, id, address(adapter)));
+        vault.requestUnlockRound();
+        subscriptions.addConsumer(id, address(adapter));
+
+        vault.requestUnlockRound();
+        assertTrue(subscriptions.pendingRequestExists(id));
+        uint256[] memory words = new uint256[](1);
+        words[0] = 42;
+        uint256 requestId = vault.roundRequestId();
+        uint256 callbackGas = adapter.callbackGasLimit();
+        vm.prank(VRF_COORDINATOR);
+        adapter.rawFulfillRandomWords{gas: callbackGas}(requestId, words);
+        assertEq(vault.roundSeed(), 42);
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /// The collection's owner opens a bid with 1 ETH behind it, and four days later it stands at its base.
+    function _openBid(address c, uint128 base) internal {
+        vm.prank(_steward(c));
+        engine.configureBid(c, base, 2 ether, 0, 1_500, true);
+        treasury.deposit{value: 1 ether}(c);
+        assertEq(engine.currentBid(c), 0.0001 ether);
+        skip(4 days);
+        assertEq(engine.currentBid(c), base);
+    }
 
     function _steward(address collection) internal view returns (address steward) {
         steward = engine.collectionOwner(collection);
@@ -305,7 +352,7 @@ contract MainnetForkTest is Test {
         vault.governanceUnlock(vaultId);
         vault.startAuction(vaultId);
         vm.stopPrank();
-        skip(2 days);
+        skip(3 days); // it opens a day after it is started
         uint256 price = vault.auctionPrice(vaultId);
         vm.deal(buyer, price);
         vm.prank(buyer);

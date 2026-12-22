@@ -6,9 +6,12 @@ import {IPoints} from "./interfaces/IFloorGuard.sol";
 
 /// @title Points
 /// @notice Non-transferable points earned in proportion to the protocol fees a user generates. Points
-///         are the weights in vault NFT raffles. Because they follow fees paid, farming them always
-///         funds buybacks.
-/// @dev Earning points is one storage write. Activated balances live in the leaves of a 16-ary sum tree:
+///         are the weights in vault NFT raffles. They follow fees paid, so earning them funds buybacks.
+/// @dev In a collection whose tokens are mostly in one hand, that holder can sell into the collection's own
+///      bid and get its fees back. A module should support only collections that are widely held, and the
+///      owner, who names the modules, could name one that credits anybody.
+///
+///      Earning points is one storage write. Activated balances live in the leaves of a 16-ary sum tree:
 ///      activating costs `DEPTH + 1` writes and picking a point-weighted random holder costs at most
 ///      `16 * DEPTH` reads, with no loop over users.
 contract Points is IPoints, Ownable2Step {

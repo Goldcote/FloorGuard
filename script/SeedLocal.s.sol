@@ -18,7 +18,6 @@ contract SeedLocal is SeedBase {
                 unit: 1 ether,
                 growthBpsPerDay: 1_000, // +10% a day
                 stepDownBps: 500, // -5% after each fill
-                cooldown: 0,
                 budget: 5 ether,
                 bankroll: 50 ether
             })

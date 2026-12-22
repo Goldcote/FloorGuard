@@ -17,8 +17,9 @@ dist/
 .idea/
 .vscode/
 
-# Local deployments
+# Local deployments, and files prepared for a multisig to sign
 deployments/31337.json
+deployments/safe/
 
 # Local tool config
 .claude/

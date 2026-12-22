@@ -584,33 +584,48 @@ contract SystemHandler is Test {
         } catch {}
     }
 
-    function _highestBase(address c) private view returns (uint256 highest) {
-        highest = engine.currentBid(c);
-        (uint128 oldBase,,,,,) = engine.bids(c);
-        if (oldBase > highest) highest = oldBase;
+    /// Nothing anybody does may raise the bid, except from nothing to the smallest price.
+    modifier bidDoesNotJump(address c) {
+        uint256 before = engine.currentBid(c);
+        _;
+        uint256 min = engine.MIN_PRICE();
+        if (engine.currentBid(c) > (before > min ? before : min)) ghostViolation = "a bid jumped";
     }
 
-    /// An open bid cannot jump, so most tries stay within what is allowed.
-    function _reconfigure(address c, uint256 s2, uint256 s3) private {
+    function _reconfigure(address c, uint256 s2, uint256 s3) private bidDoesNotJump(c) {
         uint256 base = _price(s3);
-        uint256 highest = _highestBase(c);
-        if (s3 % 4 != 0 && base > highest) base = highest;
         bytes memory data = abi.encodeCall(
             BuybackEngine.configureBid,
             (
                 c,
                 uint128(base),
                 uint128(base * bound(s3 >> 200, 1, 40)),
-                uint16((s2 >> 8) % 10_001),
+                uint16((s2 >> 8) % 5_001),
                 uint16((s2 >> 24) % 3_000),
                 (s2 >> 40) % 8 != 0
             )
         );
         vm.prank(gov);
         (bool ok,) = address(engine).call(data);
-        if (!ok) return;
-        if (base > highest) ghostViolation = "an open bid jumped";
-        _hit("engine.configureBid");
+        if (ok) _hit("engine.configureBid");
+    }
+
+    function _deposit(address c, uint256 s3) private bidDoesNotJump(c) {
+        vm.prank(s3 % 2 == 0 ? gov : _a(s3 >> 8));
+        try treasury.deposit{value: bound(s3 >> 16, 1, 5 ether)}(c) {
+            _hit("treasury.deposit");
+        } catch {}
+    }
+
+    function _lower(address c, uint256 s3) private bidDoesNotJump(c) {
+        (uint128 base, uint128 cap,,,,, bool active) = engine.bids(c);
+        if (base == 0) return;
+        vm.prank(gov);
+        try engine.lowerBid(
+            c, uint128(bound(s3 >> 8, engine.MIN_PRICE(), base)), cap, active && s3 % 4 != 0
+        ) {
+            _hit("engine.lowerBid");
+        } catch {}
     }
 
     function engAdmin(uint256 s1, uint256 s2, uint256 s3) external step {
@@ -618,16 +633,12 @@ contract SystemHandler is Test {
         uint256 op = s2 % 4;
         if (op == 0) {
             _reconfigure(c, s2, s3);
+            // most of the time the bid has had days to climb before anything else happens
+            if (s3 % 4 != 0) vm.warp(block.timestamp + bound(s3 >> 100, 1, 4) * 1 days);
         } else if (op == 1) {
-            vm.prank(gov);
-            try engine.setFillCooldown(c, (s3 % 3) * 12 hours) {
-                _hit("engine.setFillCooldown");
-            } catch {}
+            _lower(c, s3);
         } else if (op == 2) {
-            vm.prank(s3 % 2 == 0 ? gov : _a(s3 >> 8));
-            try treasury.deposit{value: bound(s3 >> 16, 1, 5 ether)}(c) {
-                _hit("treasury.deposit");
-            } catch {}
+            _deposit(c, s3);
         } else {
             address from = _a(s3);
             vm.prank(from);
@@ -665,7 +676,7 @@ contract SystemHandler is Test {
             pledge.flush();
             _hit("pledge.flush");
         } else if (op == 5) {
-            uint256 before = pledge.pledgeBps();
+            uint256 before = _pledgeAfterNotice(pledge);
             vm.prank(owner);
             try pledge.setPledge(uint16(s3 % 10_001)) {
                 if (pledge.pledgeBps() < before) ghostViolation = "a pledge fell without notice";
@@ -675,7 +686,7 @@ contract SystemHandler is Test {
             }
         } else if (op == 6) {
             if (s3 % 8 != 0) return;
-            uint256 before = pledge.pledgeBps();
+            uint256 before = _pledgeAfterNotice(pledge);
             vm.prank(owner);
             try pledge.lockPledge(uint40(block.timestamp + 1 + (s3 >> 8) % 60 days)) {
                 if (pledge.pledgeBps() != before) ghostViolation = "locking changed a pledge";
@@ -687,6 +698,12 @@ contract SystemHandler is Test {
                 _hit("pledge.withdraw");
             } catch {}
         }
+    }
+
+    /// The pledge once an announced lowering whose notice is over has been settled.
+    function _pledgeAfterNotice(FloorPledge pledge) private view returns (uint256) {
+        uint256 due = pledge.nextPledgeAt();
+        return due != 0 && block.timestamp >= due ? pledge.nextPledgeBps() : pledge.pledgeBps();
     }
 
     // ------------------------------------------------------------------ vault
@@ -892,8 +909,12 @@ contract SystemHandler is Test {
         if (price > 300 ether) return;
         address a = _a(s2);
         uint256 extra = s3 % 2 == 0 ? 0 : bound(s3 >> 8, 1, 1 ether);
+        (,, uint40 opensAt) = vault.auctions(id);
+        if (block.timestamp < opensAt && s3 % 8 < 6) vm.warp(opensAt); // mostly somebody waits for it
+        bool open = block.timestamp >= opensAt;
         vm.prank(a);
         try vault.buy{value: price + extra}(id) {
+            if (!open) ghostViolation = "an auction sold before it opened";
             _hit("vault.buy");
         } catch {}
     }
@@ -1734,7 +1755,7 @@ contract SystemHandler is Test {
             (uint256 toFloor, uint256 toProject) = pledge.pending();
             assertEq(
                 toFloor + toProject,
-                address(pledge).balance + weth.balanceOf(address(pledge)),
+                address(pledge).balance + weth.balanceOf(address(pledge)) + treasury.owedTo(address(pledge)),
                 "a pledge would leave something behind"
             );
         }

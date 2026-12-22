@@ -314,6 +314,7 @@ contract Review8MiscTest is Base {
         vm.prank(gov);
         engine.configureBid(C, 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(C);
+        _climbToBase(C);
         _mintApproved(alice, tokenId, address(engine));
         vm.prank(alice);
         uint256 vaultId = engine.sell(C, tokenId, 0);

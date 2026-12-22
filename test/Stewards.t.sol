@@ -65,9 +65,12 @@ contract StewardsTest is Base {
         art = new MockRestrictedNFT(team);
     }
 
-    function _open(uint128 base, uint128 cap) internal {
+    /// The team's bid with `money` behind it, standing at `base`.
+    function _open(uint128 base, uint128 cap, uint256 money) internal {
         vm.prank(team);
         engine.configureBid(address(art), base, cap, 1_000, 1_500, true);
+        if (money != 0) treasury.deposit{value: money}(address(art));
+        _climbToBase(address(art));
     }
 
     // ---------------------------------------------------------------- self-service
@@ -76,27 +79,35 @@ contract StewardsTest is Base {
     function test_theCollectionOwnerOpensItsOwnBid() public {
         assertTrue(engine.isSteward(address(art), team));
         assertFalse(engine.isSteward(address(art), alice));
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 10 ether}(address(art));
+        _open(1 ether, 3 ether, 10 ether);
         assertEq(engine.currentBid(address(art)), 1 ether);
-
-        vm.startPrank(team);
-        engine.setMinBid(address(art), 5_000);
-        engine.setFillCooldown(address(art), 1 hours);
+        vm.prank(team);
         vault.setMinReserve(address(art), 2 ether);
-        vm.stopPrank();
-        assertEq(engine.minBidOf(address(art)), 0.5 ether);
         assertEq(vault.minReserveOf(address(art)), 2 ether);
+    }
+
+    /// A steward can keep auctions of its collection expensive, but not impossible.
+    function test_theReserveHasALimit() public {
+        _open(1 ether, 3 ether, 10 ether);
+        art.mint(alice, 1);
+        vm.prank(alice);
+        art.safeTransferFrom(alice, address(engine), 1, abi.encode(uint256(0)));
+        uint256 highest = vault.MAX_MIN_RESERVE();
+        vm.startPrank(team);
+        vm.expectRevert(Vault.InvalidPrices.selector);
+        vault.setMinReserve(address(art), highest + 1);
+        vault.setMinReserve(address(art), highest);
+        vm.stopPrank();
+        vm.startPrank(gov);
+        vault.governanceUnlock(1);
+        vault.startAuction(1); // the owner can still lower the reserve, or leave with an exit auction
+        vm.stopPrank();
     }
 
     function test_strangersCannotRunABid() public {
         vm.startPrank(alice);
         vm.expectRevert(BuybackEngine.NotSteward.selector);
         engine.configureBid(address(art), 1 ether, 1 ether, 0, 0, true);
-        vm.expectRevert(BuybackEngine.NotSteward.selector);
-        engine.setMinBid(address(art), 0);
-        vm.expectRevert(BuybackEngine.NotSteward.selector);
-        engine.setFillCooldown(address(art), 1);
         vm.expectRevert(Vault.NotSteward.selector);
         vault.setMinReserve(address(art), 1);
         vm.expectRevert();
@@ -106,7 +117,7 @@ contract StewardsTest is Base {
 
     /// Stewardship follows the NFT contract: a new owner has it, the old one loses it.
     function test_stewardshipFollowsTheContractsOwner() public {
-        _open(1 ether, 3 ether);
+        _open(1 ether, 3 ether, 0);
         vm.prank(team);
         art.transferOwnership(bob);
         assertFalse(engine.isSteward(address(art), team));
@@ -143,139 +154,11 @@ contract StewardsTest is Base {
         assertEq(engine.collectionOwner(address(0xdead)), address(0)); // no code at all
     }
 
-    // ---------------------------------------------------------------- no jumps
-
-    /// The rule that protects everyone's money from whoever runs the bid: once open, a bid only climbs.
-    function test_nobodyCanMakeAnOpenBidJump() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 100 ether}(address(art));
-        skip(1 days); // the bid has climbed to 1.1 ETH
-
-        address[2] memory who = [team, gov];
-        for (uint256 i; i < 2; ++i) {
-            vm.startPrank(who[i]);
-            vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidCannotJump.selector, 1.1 ether));
-            engine.configureBid(address(art), 1.1 ether + 1, 100 ether, 1_000, 1_500, true);
-            vm.stopPrank();
-        }
-        // up to where it stands is fine, and so is a higher cap: the bid still has to climb there
-        vm.prank(team);
-        engine.configureBid(address(art), 1.1 ether, 100 ether, 10_000, 1_500, true);
-        assertEq(engine.currentBid(address(art)), 1.1 ether);
-        skip(1 days);
-        assertEq(engine.currentBid(address(art)), 2.2 ether); // the fastest it can go: double in a day
-    }
-
-    /// A new climbing speed counts from now, not for the time that has already passed.
-    function test_changingTheSpeedIsNotRetroactive() public {
-        _open(1 ether, 100 ether);
-        treasury.deposit{value: 100 ether}(address(art));
-        skip(5 days);
-        assertEq(engine.currentBid(address(art)), 1.5 ether);
-        vm.prank(team);
-        engine.configureBid(address(art), 1.5 ether, 100 ether, 10_000, 1_500, true);
-        assertEq(engine.currentBid(address(art)), 1.5 ether);
-    }
-
-    /// Pausing and reopening does not get round the rule, and a paused bid does not climb.
-    function test_pausingDoesNotHelpABidJump() public {
-        _open(1 ether, 50 ether);
-        treasury.deposit{value: 100 ether}(address(art));
-        vm.prank(team);
-        engine.configureBid(address(art), 1 ether, 50 ether, 10_000, 1_500, false);
-        skip(30 days);
-        assertEq(engine.curvePrice(address(art)), 1 ether);
-        assertEq(engine.currentBid(address(art)), 0);
-        vm.startPrank(team);
-        vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidCannotJump.selector, 1 ether));
-        engine.configureBid(address(art), 1.01 ether, 50 ether, 1_000, 1_500, true);
-        engine.configureBid(address(art), 1 ether, 50 ether, 1_000, 1_500, true);
-        vm.stopPrank();
-        assertEq(engine.currentBid(address(art)), 1 ether);
-    }
-
-    /// With no money behind it the curve runs ahead, but that rise is worth nothing: it cannot be
-    /// locked in as a new base.
-    function test_aRiseWithoutMoneyCannotBecomeTheBase() public {
-        _open(1 ether, 50 ether);
-        treasury.deposit{value: 1.2 ether}(address(art));
-        skip(10 days); // the curve says 2 ETH, the budget can pay 1.2
-        assertEq(engine.curvePrice(address(art)), 2 ether);
-        assertEq(engine.currentBid(address(art)), 1.2 ether);
-        vm.prank(team);
-        vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidCannotJump.selector, 1.2 ether));
-        engine.configureBid(address(art), 1.3 ether, 50 ether, 1_000, 1_500, true);
-    }
-
-    /// Emptying the budget first does not reopen the choice of price either.
-    function test_anEmptyBudgetDoesNotAllowAJump() public {
-        _open(1 ether, 50 ether);
-        treasury.deposit{value: 1 ether}(address(art));
-        art.mint(alice, 1);
-        vm.prank(alice);
-        art.safeTransferFrom(alice, address(engine), 1, abi.encode(1 ether));
-        assertEq(treasury.budgetOf(address(art)), 0);
-        vm.prank(team);
-        vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidCannotJump.selector, 0.85 ether));
-        engine.configureBid(address(art), 50 ether, 50 ether, 0, 0, true);
-    }
-
-    /// Whatever a steward does with its settings, the bid never rises faster than doubling in a day.
-    function testFuzz_theBidNeverOutrunsItsSpeedLimit(uint256[8] memory moves) public {
-        _open(1 ether, type(uint128).max);
-        vm.deal(address(this), type(uint128).max);
-        treasury.deposit{value: 1e30}(address(art));
-        uint256 bid = 1 ether;
-        for (uint256 i; i < 8; ++i) {
-            uint256 m = moves[i];
-            uint256 wait = m % 3 days;
-            skip(wait);
-            uint256 now_ = engine.currentBid(address(art));
-            // linear within one setting, so at most (1 + days waited) times where it was
-            assertLe(now_, bid + bid * wait / 1 days + 1);
-            uint256 base = bound(m >> 32, 1 gwei, now_ * 2);
-            uint16 speed = uint16((m >> 200) % 10_001);
-            vm.prank(team);
-            if (base > now_) {
-                vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidCannotJump.selector, now_));
-            }
-            engine.configureBid(address(art), uint128(base), type(uint128).max, speed, 1_500, true);
-            uint256 after_ = engine.currentBid(address(art));
-            assertLe(after_, now_);
-            bid = after_;
-        }
-    }
-
-    // ---------------------------------------------------------------- opening with money waiting
-
-    /// If money is already there, a new bid buys nothing for a day, so the steward cannot open it high
-    /// and be the only one who sells.
-    function test_openingOnExistingMoneyWaitsADay() public {
-        treasury.deposit{value: 10 ether}(address(art));
-        _open(9 ether, 9 ether);
-        uint256 opens = block.timestamp + 1 days;
-        assertEq(engine.opensAt(address(art)), opens);
-        assertFalse(engine.isFillable(address(art)));
-        art.mint(team, 1);
-        vm.prank(team);
-        vm.expectRevert(abi.encodeWithSelector(BuybackEngine.NotOpenYet.selector, opens));
-        art.safeTransferFrom(team, address(engine), 1, abi.encode(uint256(0)));
-
-        // by then everyone has seen it, and alice is first
-        skip(1 days);
-        assertTrue(engine.isFillable(address(art)));
-        art.mint(alice, 2);
-        vm.prank(alice);
-        art.safeTransferFrom(alice, address(engine), 2, abi.encode(uint256(9 ether)));
-        assertEq(art.ownerOf(2), address(vault));
-    }
-
     // ---------------------------------------------------------------- selling by sending
 
     /// A collection that stops contracts from pulling tokens: `sell` cannot work, sending does.
     function test_sellBySending_worksWhereContractsMayNotPull() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 10 ether}(address(art));
+        _open(1 ether, 3 ether, 10 ether);
         art.mint(alice, 1);
         vm.startPrank(alice);
         art.approve(address(engine), 1);
@@ -300,8 +183,7 @@ contract StewardsTest is Base {
     function test_strictCollectionsNeedTheProjectToAllowTwoContracts() public {
         vm.prank(team);
         art.setStrict(true);
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 10 ether}(address(art));
+        _open(1 ether, 3 ether, 10 ether);
         art.mint(alice, 1);
         vm.prank(alice);
         vm.expectRevert(
@@ -320,6 +202,7 @@ contract StewardsTest is Base {
         vault.governanceUnlock(1);
         vault.startAuction(1);
         vm.stopPrank();
+        skip(1 days);
         uint256 price = vault.auctionPrice(1);
         vm.prank(bob);
         vault.buy{value: price}(1);
@@ -327,8 +210,7 @@ contract StewardsTest is Base {
     }
 
     function test_sellBySending_respectsTheMinimum_andRefusesAccidents() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 10 ether}(address(art));
+        _open(1 ether, 3 ether, 10 ether);
         art.mint(alice, 1);
         vm.startPrank(alice);
         vm.expectRevert(abi.encodeWithSelector(BuybackEngine.BidBelowMinimum.selector, 1 ether, 2 ether));
@@ -339,12 +221,16 @@ contract StewardsTest is Base {
         art.safeTransferFrom(alice, address(engine), 1, hex"01");
         vm.stopPrank();
         assertEq(art.ownerOf(1), alice);
+
+        // minting straight into the bid would pay nobody for a token that was never sold
+        vm.prank(address(art));
+        vm.expectRevert(BuybackEngine.MinPriceRequired.selector);
+        engine.onERC721Received(address(this), address(0), 2, abi.encode(uint256(0)));
     }
 
     /// A contract that lies about its tokens reaches only its own bid and its own money.
     function test_aLyingCollectionReachesOnlyItsOwnBudget() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 10 ether}(address(art));
+        _open(1 ether, 3 ether, 10 ether);
         LyingCollection liar = new LyingCollection(bob);
         vm.expectRevert(BuybackEngine.InactiveCollection.selector);
         liar.pretend(address(engine), bob, 0);
@@ -394,8 +280,7 @@ contract StewardsTest is Base {
 
     /// Even governance can only let NFTs out at the weekly pace.
     function test_governanceCannotEmptyTheVault() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 50 ether}(address(art));
+        _open(1 ether, 3 ether, 50 ether);
         for (uint256 id = 1; id <= 5; ++id) {
             art.mint(alice, id);
             vm.prank(alice);
@@ -411,8 +296,7 @@ contract StewardsTest is Base {
     }
 
     function test_playersShareOnlyWhereTheOwnerSwitchedItOn() public {
-        _open(1 ether, 3 ether);
-        treasury.deposit{value: 50 ether}(address(art));
+        _open(1 ether, 3 ether, 50 ether);
         for (uint256 id = 1; id <= 10; ++id) {
             if (id == 6) {
                 vm.prank(gov);

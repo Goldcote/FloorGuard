@@ -28,7 +28,6 @@ abstract contract SeedBase is Script {
         uint256 unit;
         uint16 growthBpsPerDay;
         uint16 stepDownBps;
-        uint256 cooldown;
         uint256 budget;
         uint256 bankroll;
     }
@@ -46,7 +45,7 @@ abstract contract SeedBase is Script {
         nft.mint(5);
         nft.mint(5);
 
-        // the floor bid starts at 0.9 and is capped at 1.5
+        // the floor bid climbs to 0.9 in steps of a doubling every six hours, and is capped at 1.5
         engine.configureBid(
             address(nft),
             uint128(unit * 9 / 10),
@@ -55,7 +54,6 @@ abstract contract SeedBase is Script {
             t.stepDownBps,
             true
         );
-        if (t.cooldown != 0) engine.setFillCooldown(address(nft), t.cooldown);
         nft.setApprovalForAll(address(engine), true);
         Treasury(payable(json.readAddress(".treasury"))).deposit{value: t.budget}(address(nft));
         Vault(json.readAddress(".vault")).setPlayersCollection(address(nft), true);

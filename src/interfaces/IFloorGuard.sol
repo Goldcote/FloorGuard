@@ -22,6 +22,9 @@ interface ITreasury {
     function spend(address collection, uint256 amount, address payable to) external;
     function budgetOf(address collection) external view returns (uint256);
     function projectShareOf(address collection) external view returns (address recipient, uint16 bps);
+    /// @notice Project shares waiting to be claimed by `recipient`, who calls `claimProjectShare`.
+    function owedTo(address recipient) external view returns (uint256);
+    function claimProjectShare() external;
 }
 
 /// @notice Told by the Treasury when a collection's budget grows.

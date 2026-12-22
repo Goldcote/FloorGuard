@@ -14,6 +14,7 @@ contract VaultTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         vaultId = engine.sell(address(nft), 1, 0); // bought at 10 ETH, budget now empty
@@ -228,7 +229,7 @@ contract VaultTest is Base {
         _pushFloor(1);
         vm.prank(carol);
         vault.startAuction(vaultId);
-        skip(4 days);
+        skip(1 days + 4 days);
         assertEq(vault.auctionPrice(vaultId), 10 ether); // never below the price paid
     }
 
@@ -463,8 +464,10 @@ contract VaultTest is Base {
     function test_auction_priceHalvesDailyDownToTheReserveThenHolds() public {
         _unlockByConditions();
         vm.prank(gov);
-        vault.startAuction(vaultId); // 208 -> 13 over 4 days
+        vault.startAuction(vaultId); // 208 -> 13 over 4 days, from tomorrow
 
+        skip(1 days);
+        assertEq(vault.auctionPrice(vaultId), 208 ether);
         skip(12 hours);
         assertEq(vault.auctionPrice(vaultId), 156 ether);
         skip(12 hours);
@@ -502,7 +505,7 @@ contract VaultTest is Base {
         _unlockByConditions();
         vm.prank(gov);
         vault.startAuction(vaultId);
-        skip(4 days);
+        skip(1 days + 4 days);
 
         uint256 before = bob.balance;
         vm.prank(bob);
@@ -523,6 +526,7 @@ contract VaultTest is Base {
         _unlockByConditions();
         vm.prank(gov);
         vault.startAuction(vaultId);
+        skip(1 days);
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(Vault.PriceNotMet.selector, 208 ether, 19 ether));
         vault.buy{value: 19 ether}(vaultId);
@@ -537,7 +541,7 @@ contract VaultTest is Base {
         vm.expectRevert(Vault.AuctionRunning.selector);
         vault.startAuction(vaultId);
 
-        skip(4 days); // the price has just reached the reserve
+        skip(1 days + 4 days); // the price has just reached the reserve
         _pushFloor(20 ether);
         vm.prank(carol);
         vm.expectRevert(Vault.AuctionRunning.selector); // it must rest there for a day first
@@ -558,7 +562,7 @@ contract VaultTest is Base {
         vm.prank(carol);
         vault.startAuction(vaultId);
         assertEq(vault.auctionPrice(vaultId), 208 ether);
-        skip(4 days);
+        skip(1 days + 4 days);
         assertEq(vault.auctionPrice(vaultId), 13 ether); // 130% of the 10 ETH purchase price
 
         vm.prank(carol);
@@ -605,8 +609,8 @@ contract VaultTest is Base {
 
         assertEq(vault.auctionPrice(vaultId), opening);
         assertTrue(vault.isOwnerPriced(vaultId));
-        // a day later it has halved, and it takes a week to get near 1% of the opening price
-        skip(1 days);
+        // a day after it opens it has halved, and it takes a week to get near 1% of the opening price
+        skip(1 days + 1 days);
         assertEq(vault.auctionPrice(vaultId), opening / 2);
         skip(6 days);
         assertEq(vault.auctionPrice(vaultId), opening / 128);

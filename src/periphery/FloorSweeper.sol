@@ -16,8 +16,9 @@ interface IFlashLender {
 ///         This is how the bid reaches OpenSea and every other marketplace: as soon as it stands above
 ///         the cheapest listing, anyone can press the button and keep the difference. The caller needs
 ///         no capital beyond gas when a flash lender is set.
-/// @dev Holds nothing between transactions and has no owner. `market` and `data` are whatever the
-///      caller says, so nobody should ever approve this contract or leave anything in it.
+/// @dev Keeps nothing for anybody and has no owner. `market` and `data` are whatever the caller says, so
+///      nobody should ever approve this contract, and anything an order delivers besides the one NFT and
+///      its change is there for the next caller to take.
 contract FloorSweeper is IERC721Receiver, ReentrancyGuard {
     address public immutable engine;
     IWETH public immutable weth;
@@ -41,6 +42,7 @@ contract FloorSweeper is IERC721Receiver, ReentrancyGuard {
     );
 
     error NotReceived();
+    error MoreThanOneNft();
     error NoLender();
     error NotLender();
     error Unprofitable(uint256 profit, uint256 minProfit);
@@ -92,6 +94,7 @@ contract FloorSweeper is IERC721Receiver, ReentrancyGuard {
     }
 
     function _buyAndSell(Purchase memory p) private {
+        uint256 held = IERC721(p.collection).balanceOf(address(this));
         (bool ok, bytes memory reason) = p.market.call{value: p.cost}(p.data);
         if (!ok) {
             assembly ("memory-safe") {
@@ -102,5 +105,7 @@ contract FloorSweeper is IERC721Receiver, ReentrancyGuard {
         // Sold by sending it: collections that enforce royalties let owners move their own tokens but
         // stop contracts from pulling them. The profit check in `sweep` is the price protection.
         IERC721(p.collection).safeTransferFrom(address(this), engine, p.tokenId, abi.encode(uint256(0)));
+        // an order for a bundle would leave the rest of it here
+        if (IERC721(p.collection).balanceOf(address(this)) > held) revert MoreThanOneNft();
     }
 }

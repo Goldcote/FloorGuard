@@ -13,6 +13,7 @@ contract IPLicenseManagerTest is Base {
         vm.prank(gov);
         engine.configureBid(address(nft), 10 ether, 15 ether, 0, 0, true);
         treasury.deposit{value: 10 ether}(address(nft));
+        _climbToBase(address(nft));
         _mintApproved(alice, 1, address(engine));
         vm.prank(alice);
         vaultId = engine.sell(address(nft), 1, 0); // the budget is now empty

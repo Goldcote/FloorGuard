@@ -10,11 +10,12 @@ import {ITreasury, IWETH} from "./interfaces/IFloorGuard.sol";
 /// @title FloorPledge
 /// @notice An address that turns income from anywhere into floor bids. A project sets it as the payout
 ///         address for creator earnings on OpenSea or any other marketplace, or as the place its mint
-///         proceeds go. Of everything that arrives, the pledged share joins the collection's buyback
-///         budget and the rest goes on to the project.
+///         proceeds go. Of all the ETH and wrapped ETH that arrives, the pledged share joins the
+///         collection's buyback budget and the rest goes on to the project.
 ///
-///         The pledge can be raised at any time. Lowering it takes `NOTICE_PERIOD` and is announced on
-///         chain, and a project can lock its pledge until a date, or forever.
+///         The pledge can be raised at any time. Lowering it takes `NOTICE_PERIOD`, is announced on chain
+///         and never touches what arrived before, and a project can lock its pledge until a date, or
+///         forever. Other tokens that end up here go to the project whole.
 /// @dev Each pledge is a contract of its own, not a proxy, so that receiving ETH costs next to nothing:
 ///      a mint contract that pays out with `transfer` and its 2,300 gas can still pay it.
 ///      The pledge binds what arrives here. It cannot stop a project from pointing its marketplace
@@ -37,9 +38,10 @@ contract FloorPledge is ReentrancyGuard {
     address public project;
     address public pendingProject;
 
-    /// @notice The pledge as last set. `pledgeBps()` is the one in force.
-    uint16 private _pledgeBps;
-    /// @notice An announced lower pledge and when it takes effect. Zero time: nothing announced.
+    /// @notice The share that goes to the floor, in basis points. Everything waiting here is split by it.
+    uint16 public pledgeBps;
+    /// @notice An announced lower pledge and the earliest time it can take effect. It does so with the
+    ///         first `flush` after that time, for what arrives from then on. Zero time: nothing announced.
     uint16 public nextPledgeBps;
     uint40 public nextPledgeAt;
     /// @notice The pledge cannot be lowered before this time.
@@ -62,13 +64,21 @@ contract FloorPledge is ReentrancyGuard {
     error InvalidPledge();
     error InvalidLock();
     error Locked(uint256 until);
-    error UseFlush();
+    error WethIsPledged();
     error NothingOwed();
     error TransferFailed();
     error ZeroAddress();
 
     modifier onlyProject() {
         if (msg.sender != project) revert NotProject();
+        _;
+    }
+
+    /// @dev Wrapped ETH is income and leaves only through `flush`. An ERC-721 and an ERC-20 transfer look
+    ///      the same from outside, and WETH lets a holder move its own balance without an approval, so
+    ///      every function that moves a token has to check this.
+    modifier notWeth(address token) {
+        if (token == address(weth)) revert WethIsPledged();
         _;
     }
 
@@ -86,7 +96,7 @@ contract FloorPledge is ReentrancyGuard {
         weth = weth_;
         collection = collection_;
         project = project_;
-        _pledgeBps = pledgeBps_;
+        pledgeBps = pledgeBps_;
         lockedUntil = lockedUntil_;
         emit PledgeSet(pledgeBps_);
         if (lockedUntil_ != 0) emit PledgeLocked(lockedUntil_);
@@ -97,33 +107,37 @@ contract FloorPledge is ReentrancyGuard {
 
     // ------------------------------------------------------------------ splitting
 
-    /// @notice The share of new income that goes to the floor right now, in basis points.
-    function pledgeBps() public view returns (uint256) {
-        return nextPledgeAt != 0 && block.timestamp >= nextPledgeAt ? nextPledgeBps : _pledgeBps;
-    }
-
     /// @notice What `flush` would send to the floor and to the project if it were called now.
     function pending() external view returns (uint256 toFloor, uint256 toProject) {
-        uint256 amount = address(this).balance - owedToProject + weth.balanceOf(address(this));
-        toFloor = amount * pledgeBps() / BPS;
+        uint256 amount = address(this).balance - owedToProject + weth.balanceOf(address(this))
+            + treasury.owedTo(address(this));
+        toFloor = amount * pledgeBps / BPS;
         toProject = amount - toFloor + owedToProject;
     }
 
     /// @notice Split everything that has arrived: the pledged share to the collection's buyback budget,
-    ///         the rest to the project. Anyone may call.
+    ///         the rest to the project. Anyone may call. An announced lower pledge whose notice is over
+    ///         takes effect at the end, so it never applies to what is split here.
     function flush() public nonReentrant returns (uint256 toFloor, uint256 toProject) {
         uint256 wrapped = weth.balanceOf(address(this));
         if (wrapped != 0) weth.withdraw(wrapped);
+        // a pledge can also be named as the recipient of a project's share of FloorGuard's own fees
+        if (treasury.owedTo(address(this)) != 0) treasury.claimProjectShare();
 
         uint256 amount = address(this).balance - owedToProject;
         if (amount != 0) {
-            toFloor = amount * pledgeBps() / BPS;
+            toFloor = amount * pledgeBps / BPS;
             toProject = amount - toFloor;
             totalToFloor += toFloor;
             totalToProject += toProject;
             owedToProject += toProject;
             emit Flushed(toFloor, toProject);
             if (toFloor != 0) treasury.deposit{value: toFloor}(collection);
+        }
+        if (nextPledgeAt != 0 && block.timestamp >= nextPledgeAt) {
+            pledgeBps = nextPledgeBps;
+            _clearNext();
+            emit PledgeSet(pledgeBps);
         }
 
         uint256 owed = owedToProject;
@@ -137,19 +151,18 @@ contract FloorPledge is ReentrancyGuard {
 
     // ------------------------------------------------------------------ the pledge
 
-    /// @notice Set the pledge. A higher one applies at once, a lower one after `NOTICE_PERIOD` and never
-    ///         before `lockedUntil`. Setting it to its current value takes back an announced lowering.
+    /// @notice Set the pledge. A higher one applies at once, a lower one can be announced once
+    ///         `lockedUntil` has passed and applies after `NOTICE_PERIOD`. Setting it to its current value
+    ///         takes back an announced lowering.
     function setPledge(uint16 pledgeBps_) external onlyProject {
         if (pledgeBps_ > BPS) revert InvalidPledge();
         flush(); // what is already here is split under the pledge it arrived under
-        uint256 current = pledgeBps();
-        if (pledgeBps_ >= current) {
-            _pledgeBps = pledgeBps_;
+        if (pledgeBps_ >= pledgeBps) {
+            pledgeBps = pledgeBps_;
             _clearNext();
             emit PledgeSet(pledgeBps_);
         } else {
             if (block.timestamp < lockedUntil) revert Locked(lockedUntil);
-            _pledgeBps = uint16(current);
             nextPledgeBps = pledgeBps_;
             nextPledgeAt = uint40(block.timestamp + NOTICE_PERIOD);
             emit PledgeLoweringAnnounced(pledgeBps_, nextPledgeAt);
@@ -157,10 +170,10 @@ contract FloorPledge is ReentrancyGuard {
     }
 
     /// @notice Promise not to lower the pledge before `until`. It can be extended, never shortened, and
-    ///         takes back an announced lowering. `type(uint40).max` is forever.
+    ///         takes back an announced lowering whose notice is not over. `type(uint40).max` is forever.
     function lockPledge(uint40 until) external onlyProject {
         if (until <= block.timestamp || until <= lockedUntil) revert InvalidLock();
-        _pledgeBps = uint16(pledgeBps());
+        flush();
         _clearNext();
         lockedUntil = until;
         emit PledgeLocked(until);
@@ -192,13 +205,12 @@ contract FloorPledge is ReentrancyGuard {
     }
 
     /// @notice Pass on a token other than wrapped ETH. Budgets are in ETH, so these go to the project.
-    function rescueToken(IERC20 token) external onlyProject {
-        if (address(token) == address(weth)) revert UseFlush();
+    function rescueToken(IERC20 token) external onlyProject notWeth(address(token)) {
         token.safeTransfer(project, token.balanceOf(address(this)));
     }
 
     /// @notice Pass on an NFT that was sent here by mistake.
-    function rescueNft(IERC721 nft, uint256 tokenId) external onlyProject {
+    function rescueNft(IERC721 nft, uint256 tokenId) external onlyProject notWeth(address(nft)) {
         nft.transferFrom(address(this), project, tokenId);
     }
 

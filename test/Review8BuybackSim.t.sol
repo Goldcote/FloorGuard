@@ -5,12 +5,13 @@ import {console2} from "forge-std/console2.sol";
 import {Base} from "./Base.t.sol";
 
 /// @dev Review 8, question A. The economics review's scenarios replayed against the real BuybackEngine,
-///      Treasury and Vault. Time moves in one-hour steps. In each step the market floor is updated, the
-///      hour's fee inflow is deposited (which fires the Treasury notice), and competitive sellers sell
-///      for as long as the bid is at or above their reservation price (the floor) and the cooldown
-///      allows. A "monopolist" seller instead waits until the bid has stopped rising.
+///      Treasury and Vault, under the rule of December 2026 that the bid never jumps. Time moves in
+///      one-hour steps. In each step the market floor is updated, competitive sellers sell at the first
+///      moment of that hour at which the bid paid their reservation price (the floor), and the hour's fee
+///      inflow is deposited (which fires the Treasury notice). A "monopolist" seller instead waits until
+///      the bid has stopped rising.
 ///
-///      Run: forge test --match-path 'test/review8/Review8BuybackSim.t.sol' -vv
+///      Run: forge test --match-path test/Review8BuybackSim.t.sol -vv
 contract Review8BuybackSim is Base {
     uint256 internal constant F0 = 10 ether;
     uint256 internal constant HOURS_PER_YEAR = 8_760;
@@ -25,7 +26,6 @@ contract Review8BuybackSim is Base {
         uint256 maxBps; // of F0
         uint16 growth;
         uint16 stepDown;
-        uint256 cooldown;
     }
 
     struct Res {
@@ -43,7 +43,6 @@ contract Review8BuybackSim is Base {
     uint256 internal nextId = 1;
     uint256 internal floorNow = F0;
     address internal seller = makeAddr("seller");
-    bool internal hasCooldown;
     uint256 internal maxPriceNow;
 
     function setUp() public override {
@@ -56,7 +55,7 @@ contract Review8BuybackSim is Base {
     // ------------------------------------------------------------------ machinery
 
     function _configure(Cfg memory c) internal {
-        vm.startPrank(gov);
+        vm.prank(gov);
         engine.configureBid(
             address(nft),
             uint128(F0 * c.baseBps / 10_000),
@@ -65,9 +64,6 @@ contract Review8BuybackSim is Base {
             c.stepDown,
             true
         );
-        if (c.cooldown != 0) engine.setFillCooldown(address(nft), c.cooldown);
-        vm.stopPrank();
-        hasCooldown = c.cooldown != 0;
         maxPriceNow = F0 * c.maxBps / 10_000;
     }
 
@@ -84,13 +80,21 @@ contract Review8BuybackSim is Base {
         if (ratio > res.maxRatioBps) res.maxRatioBps = ratio;
     }
 
-    /// Competitive sellers: sell while the bid is at or above the floor.
-    function _competitive() internal {
+    /// Competitive sellers: the first moment since `from` at which the bid paid the floor, somebody took it.
+    function _competitive(uint256 from) internal {
+        uint256 end = block.timestamp;
         for (uint256 i; i < 200; ++i) {
-            if (hasCooldown && !engine.isFillable(address(nft))) return;
-            uint256 bid = engine.currentBid(address(nft));
-            if (bid < floorNow) return;
-            _sellOne(bid);
+            if (engine.currentBid(address(nft)) < floorNow) return;
+            uint256 to = end; // the bid only rises between two sales, so the moment can be bisected
+            while (from < to) {
+                uint256 mid = (from + to) / 2;
+                vm.warp(mid);
+                if (engine.currentBid(address(nft)) < floorNow) from = mid + 1;
+                else to = mid;
+            }
+            vm.warp(from);
+            _sellOne(engine.currentBid(address(nft)));
+            vm.warp(end);
         }
     }
 
@@ -114,15 +118,16 @@ contract Review8BuybackSim is Base {
             assembly {
                 mstore(0x40, ptr)
             }
+            uint256 hourBegan = block.timestamp;
             skip(1 hours);
             floorNow = floorNow * factor / 1e18;
+            if (monopolist) _monopolist();
+            else _competitive(hourBegan);
             uint256 amount = floorNow * inflowBpsPerDay / 10_000 / 24;
             if (amount != 0) {
                 treasury.deposit{value: amount}(address(nft));
                 res.inflow += amount;
             }
-            if (monopolist) _monopolist();
-            else _competitive();
             res.budgetHours += treasury.budgetOf(address(nft));
             res.hoursRun++;
         }
@@ -135,7 +140,7 @@ contract Review8BuybackSim is Base {
 
     function _report(string memory name) internal view {
         uint256 budget = treasury.budgetOf(address(nft));
-        (uint128 base,,,,,) = engine.bids(address(nft));
+        (uint128 base,,,,,,) = engine.bids(address(nft));
         console2.log(name);
         console2.log(
             "   fills %s | avg paid/floor (bps) %s | max paid/floor (bps) %s",
@@ -165,8 +170,7 @@ contract Review8BuybackSim is Base {
         return treasury.budgetOf(address(nft)) * 10_000 / res.inflow;
     }
 
-    Cfg internal DEFAULTS =
-        Cfg({baseBps: 9_000, maxBps: 15_000, growth: 1_000, stepDown: 1_500, cooldown: 0});
+    Cfg internal DEFAULTS = Cfg({baseBps: 9_000, maxBps: 15_000, growth: 1_000, stepDown: 1_500});
 
     // ------------------------------------------------------------------ 1. slow steady inflow
 
@@ -201,7 +205,7 @@ contract Review8BuybackSim is Base {
     }
 
     function test_A1_steady_010_oldStep() public {
-        _configure(Cfg({baseBps: 9_000, maxBps: 15_000, growth: 1_000, stepDown: 500, cooldown: 0}));
+        _configure(Cfg({baseBps: 9_000, maxBps: 15_000, growth: 1_000, stepDown: 500}));
         _run(HOURS_PER_YEAR, FLAT, 1_000, false);
         _report("A1 steady 0.10 floors/day, g 10%, s 5%, flat, 365 d");
         assertLe(res.maxRatioBps, 10_100);
@@ -209,7 +213,7 @@ contract Review8BuybackSim is Base {
 
     /// A slow curve: g 0.25% a day. The engine can buy one token every 70 days at most.
     function test_A1_steady_010_slowCurve_idle() public {
-        _configure(Cfg({baseBps: 9_000, maxBps: 15_000, growth: 25, stepDown: 1_500, cooldown: 0}));
+        _configure(Cfg({baseBps: 9_000, maxBps: 15_000, growth: 25, stepDown: 1_500}));
         _run(HOURS_PER_YEAR, FLAT, 1_000, false);
         _report("A1 steady 0.10 floors/day, g 0.25%, s 15%, flat, 365 d (slow curve)");
         assertGe(_idleBps(), 7_500);
@@ -222,7 +226,6 @@ contract Review8BuybackSim is Base {
         _run(60 * 24, FLAT, 0, false); // unfunded: the curve drifts to maxPrice
         assertEq(engine.curvePrice(address(nft)), F0 * 15_000 / 10_000);
         _lump(30 * F0);
-        _competitive();
         _run(60 * 24, FLAT, 0, false);
         _report("A2 60 d unfunded, then a 30-floor lump, 60 d more (base fresh at 0.9 F)");
         assertLe(res.maxRatioBps, 10_100); // the lump is not spent above the floor
@@ -248,50 +251,48 @@ contract Review8BuybackSim is Base {
         _report("A3 floor -70%/yr, inflow 0.50 floors/day");
     }
 
-    /// With s 15% and a fill every 50 days or so, one step per fill happens to keep pace with a floor
-    /// that loses 70% a year: the base ends below the market and a late lump is not overpaid.
-    function test_A3_falling_thenLump_step15_tracks() public {
+    /// The base of a bid that rarely buys goes stale in a falling market. That used to be paid for: a lump
+    /// of money started the climb at the stale base, and the first seller got 1.7 times the market. Now the
+    /// lump finds the bid where it was, and the climb meets the market on its way up.
+    function test_A3_falling_thenLump_isNotOverpaid() public {
         _configure(DEFAULTS);
         _run(HOURS_PER_YEAR, FALL_70PCT_A_YEAR, 200, false);
         _report("A3b floor -70%/yr at 0.02 floors/day, s 15%: state before the lump");
         delete res;
         _lump(10 * floorNow);
-        _competitive();
         _run(30 * 24, FLAT, 0, false);
         _report("A3b ... then a 10-floor lump, 30 d flat: the lump only");
         assertLe(res.maxRatioBps, 10_100);
     }
 
-    function test_A3_falling_thenLump_step15_thinner_overpays() public {
+    function test_A3_falling_thenLump_thinner_isNotOverpaid() public {
         _configure(DEFAULTS);
         _run(HOURS_PER_YEAR, FALL_70PCT_A_YEAR, 50, false);
         _report("A3b floor -70%/yr at 0.005 floors/day, s 15%: state before the lump");
         delete res;
         _lump(10 * floorNow);
-        _competitive();
         _run(30 * 24, FLAT, 0, false);
         _report("A3b ... then a 10-floor lump, 30 d flat: the lump only");
+        assertLe(res.maxRatioBps, 10_100);
     }
 
     /// The same with no inflow at all during the fall: floor halves in 30 days, then a lump.
-    function test_A3_crashThenLump_overpays() public {
-        _configure(Cfg({baseBps: 8_500, maxBps: 15_000, growth: 1_000, stepDown: 1_500, cooldown: 0}));
+    function test_A3_crashThenLump_isNotOverpaid() public {
+        _configure(Cfg({baseBps: 8_500, maxBps: 15_000, growth: 1_000, stepDown: 1_500}));
         _run(30 * 24, HALVE_IN_30_DAYS, 0, false);
         _lump(10 * floorNow);
-        _competitive();
         _run(30 * 24, FLAT, 0, false);
         _report("A3c floor halves in 30 d with no inflow, then a 10-floor lump, 30 d flat");
-        assertGe(res.maxRatioBps, 16_900); // first fill at 1.7 times the market
-        assertGe(res.overpaid * 10_000 / res.paid, 1_000);
+        assertLe(res.maxRatioBps, 10_100);
     }
 
-    function test_A3_crashThenLump_oldStep_overpays() public {
-        _configure(Cfg({baseBps: 8_500, maxBps: 15_000, growth: 1_000, stepDown: 500, cooldown: 0}));
+    function test_A3_crashThenLump_smallStep_isNotOverpaid() public {
+        _configure(Cfg({baseBps: 8_500, maxBps: 15_000, growth: 1_000, stepDown: 500}));
         _run(30 * 24, HALVE_IN_30_DAYS, 0, false);
         _lump(10 * floorNow);
-        _competitive();
         _run(30 * 24, FLAT, 0, false);
         _report("A3c same with s 5%");
+        assertLe(res.maxRatioBps, 10_100);
     }
 
     // ------------------------------------------------------------------ 4. rising market
@@ -303,21 +304,21 @@ contract Review8BuybackSim is Base {
     }
 
     function test_A4_rising_capWide() public {
-        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 1_000, stepDown: 1_500, cooldown: 0}));
+        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 1_000, stepDown: 1_500}));
         _run(HOURS_PER_YEAR, RISE_3X_A_YEAR, 1_000, false);
         _report("A4 floor x3 in a year, inflow 0.10 floors/day, cap 4 F0");
         assertLe(res.maxRatioBps, 10_100);
     }
 
     function test_A4_rising_capWide_002() public {
-        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 1_000, stepDown: 1_500, cooldown: 0}));
+        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 1_000, stepDown: 1_500}));
         _run(HOURS_PER_YEAR, RISE_3X_A_YEAR, 200, false);
         _report("A4 floor x3 in a year, inflow 0.02 floors/day, cap 4 F0");
     }
 
     /// A curve slower than the market never catches it: g 0.25% a day against a floor rising 0.30% a day.
     function test_A4_rising_slowCurve_neverBuys() public {
-        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 25, stepDown: 1_500, cooldown: 0}));
+        _configure(Cfg({baseBps: 9_000, maxBps: 40_000, growth: 25, stepDown: 1_500}));
         _run(HOURS_PER_YEAR, RISE_3X_A_YEAR, 1_000, false);
         _report("A4 floor x3 in a year, inflow 0.10 floors/day, g 0.25%, cap 4 F0 (never buys)");
         assertEq(res.fills, 0);

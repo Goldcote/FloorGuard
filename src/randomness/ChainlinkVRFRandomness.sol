@@ -20,8 +20,8 @@ interface IVRFCoordinatorV2Plus {
 /// @title ChainlinkVRFRandomness
 /// @notice Adapter between the protocol's randomness interface and a Chainlink VRF v2.5 subscription.
 ///         This contract must be added as a consumer of the subscription.
-/// @dev Written against the published v2.5 coordinator interface. Not yet tested against a live
-///      coordinator.
+/// @dev The request is tested against Chainlink's own coordinator on a copy of mainnet (test/fork). The
+///      answer, which only Chainlink's oracles can give, has not been seen on a public network yet.
 contract ChainlinkVRFRandomness is IRandomnessProvider, Ownable2Step {
     /// @notice Lower bound on the callback gas. The costliest callbacks measured were a games win paid to
     ///         a gas-burning contract (about 331,000 gas) and a vault raffle picking a winner deep in a
@@ -37,7 +37,9 @@ contract ChainlinkVRFRandomness is IRandomnessProvider, Ownable2Step {
     uint16 public requestConfirmations = 3;
     /// @dev Must cover VaultRaffle.fulfillRandomness, which walks the points tree and resets the winner.
     uint32 public callbackGasLimit = 600_000;
-    bool public nativePayment;
+    /// @notice Pay for draws in ETH from the subscription, so nobody has to buy LINK. It costs a few percent
+    ///         more; `setConfig` changes it.
+    bool public nativePayment = true;
 
     event ConfigSet(
         bytes32 keyHash,

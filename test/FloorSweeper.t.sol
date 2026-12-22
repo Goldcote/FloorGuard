@@ -40,6 +40,15 @@ contract MockMarket {
     }
 
     function keep() external payable {}
+
+    function buyBundle(IERC721 nft, uint256 first, uint256 count, address seller, address to)
+        external
+        payable
+    {
+        for (uint256 i; i < count; ++i) {
+            nft.transferFrom(seller, to, first + i);
+        }
+    }
 }
 
 contract FloorSweeperTest is Base {
@@ -65,6 +74,7 @@ contract FloorSweeperTest is Base {
         engine.configureBid(address(art), 1 ether, 3 ether, 1_000, 1_500, true);
         vm.stopPrank();
         treasury.deposit{value: 10 ether}(address(art));
+        _climbToBase(address(art));
         art.mint(alice, 1);
         vm.prank(alice);
         art.setApprovalForAll(address(market), true);
@@ -150,6 +160,18 @@ contract FloorSweeperTest is Base {
         FloorSweeper plain = new FloorSweeper(address(engine), IWETH(address(weth)), IFlashLender(address(0)));
         vm.expectRevert(FloorSweeper.NoLender.selector);
         plain.sweep(_listing(0.9 ether), 0);
+    }
+
+    /// An order for more than one NFT would leave the others behind for whoever calls next.
+    function test_sweep_refusesABundle() public {
+        art.mint(alice, 2);
+        FloorSweeper.Purchase memory p = _listing(0.5 ether);
+        p.data = abi.encodeCall(MockMarket.buyBundle, (IERC721(address(art)), 1, 2, alice, address(sweeper)));
+        vm.expectRevert(FloorSweeper.MoreThanOneNft.selector);
+        sweeper.sweep(p, 0);
+        p.data = abi.encodeCall(MockMarket.buyBundle, (IERC721(address(art)), 1, 1, alice, address(sweeper)));
+        sweeper.sweep(p, 0);
+        assertEq(art.balanceOf(address(sweeper)), 0);
     }
 
     /// Listing one's own token and sweeping it pays no more than selling it into the bid directly.
