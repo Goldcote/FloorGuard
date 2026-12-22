@@ -577,6 +577,13 @@ main,
   font-size: var(--fs-xs);
 }
 
+.chain-only {
+  padding: 0 var(--s2);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
 .chain-select {
   max-width: 150px;
 }

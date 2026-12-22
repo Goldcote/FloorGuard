@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { base, baseSepolia, mainnet, sepolia } from "viem/chains";
+import { liveChains, publicChains } from "../src/chains.ts";
+import { deployments } from "../src/generated/addresses.ts";
 import type { RoyaltyData } from "../src/lib/royalties.ts";
 import { CARD_SIZE, cardOf, collectionPicture, frontPicture, headersFile, pictureShell, sharePage, withPreview, withSlash } from "./share.ts";
 
@@ -58,13 +60,13 @@ for (const card of cards) {
 }
 writeFileSync(join(dist, ".nojekyll"), "");
 
-const RPC = [
-  [mainnet, process.env.VITE_MAINNET_RPC_URL],
-  [sepolia, process.env.VITE_SEPOLIA_RPC_URL],
-  [base, process.env.VITE_BASE_RPC_URL],
-  [baseSepolia, process.env.VITE_BASE_SEPOLIA_RPC_URL],
-] as const;
-if (!demo) writeFileSync(join(dist, "_headers"), headersFile(RPC.map(([chain, url]) => new URL(url || chain.rpcUrls.default.http[0]).origin)));
+const RPC: Record<number, string | undefined> = {
+  [mainnet.id]: process.env.VITE_MAINNET_RPC_URL,
+  [sepolia.id]: process.env.VITE_SEPOLIA_RPC_URL,
+  [base.id]: process.env.VITE_BASE_RPC_URL,
+  [baseSepolia.id]: process.env.VITE_BASE_SEPOLIA_RPC_URL,
+};
+if (!demo) writeFileSync(join(dist, "_headers"), headersFile(publicChains.map((chain) => new URL(RPC[chain.id] || chain.rpcUrls.default.http[0]).origin)));
 
 // ------------------------------------------------------------------ pictures
 
@@ -150,7 +152,8 @@ for (const [pattern, why] of [
 }
 const index = readFileSync(join(dist, "index.html"), "utf8");
 if (/<script(?![^>]*\bsrc=)[^>]*>|<style|\son\w+=/i.test(index)) problems.push("index.html has an inline script or style, which the security headers would block");
-if (!demo && !process.env.VITE_LOGS_FROM_BLOCK) problems.push("VITE_LOGS_FROM_BLOCK is not set: give it the block of the deployment");
+if (!demo && liveChains.length === 0) problems.push("no public network has contracts on record (deployments/<chainId>.json, npm run sync), so Live mode would show nothing: build it with --demo");
+for (const chain of demo ? [] : liveChains) if (!deployments[chain.id]?.deployBlock) problems.push(`deployments/${chain.id}.json does not say in which block it was deployed`);
 if (spawnSync("npm", ["run", "sync", "--", "--check"], { cwd: appDir, stdio: "ignore" }).status !== 0) problems.push("src/generated is out of date: npm run sync");
 
 const size = (all.reduce((sum, file) => sum + statSync(file).size, 0) / 1e6).toFixed(1);

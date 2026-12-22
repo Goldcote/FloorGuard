@@ -74,6 +74,8 @@ export function ChainSelect() {
     if (usingLocal && target !== LOCAL_CHAIN_ID) await disconnectAsync();
     switchChain({ chainId: target as typeof chainId });
   };
+  // nothing to choose from: just say where this is
+  if (chains.length === 1 && chains[0].id === chainId) return <span className="chain-only">{chains[0].name}</span>;
   return (
     <select className="chain-select" value={chainId} onChange={(e) => void choose(Number(e.target.value))} aria-label="Chain">
       {chains.map((chain) => (
@@ -272,8 +274,7 @@ export function WalletMenu() {
               <strong>No wallet?</strong>
               <p className="small">
                 A browser wallet extension holds your keys and signs transactions. Rabby (rabby.io) and MetaMask
-                (metamask.io) both work with this app. Install one, reload this page, and it will be listed here by
-                name.
+                (metamask.io) are two of them. Install one, reload this page, and it will be listed here by name.
               </p>
             </div>
           </div>

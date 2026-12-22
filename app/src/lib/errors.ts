@@ -109,7 +109,7 @@ const MESSAGES: Record<string, (args: Args) => string> = {
   TicketsAlreadySold: () => "Tickets have been sold, so the raffle can no longer be cancelled.",
   SalesClosed: () => "Ticket sales for this raffle have ended.",
   SoldOut: ([remaining]) =>
-    remaining === 0n ? "This raffle is sold out." : `Only ${String(remaining)} ticket(s) are left (and at least one must be bought).`,
+    remaining === 0n ? "This raffle is sold out." : `Tickets left: ${String(remaining)}. Buy at least one, and no more than that.`,
   WrongPayment: ([expected]) => `The payment must be exactly ${wei(expected)}.`,
   StillOpen: () => "The raffle is still running: it can be closed once its time is up or it has sold out.",
   // Lottery

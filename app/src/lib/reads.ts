@@ -25,10 +25,12 @@ import {
   vaultRaffleAbi,
 } from "../generated/abis";
 import type { Deployment } from "../generated/addresses";
+import { chainlinkAdapterCode, timelockCode } from "../generated/codes";
 import { demoReads, isDemo } from "../demo/sim";
 import { decodeError } from "./errors";
 import { gameExposure, slotsExposure, SLOTS_MAX_MULTIPLIER } from "./gameMath";
 import { feesSentToTreasury } from "./house";
+import { isDelegatedKey, isKnownCode } from "./knownCode";
 import { getEvents } from "./logs";
 
 export * from "./gameMath";
@@ -1804,11 +1806,11 @@ export type RandomnessSource = {
   module: "Games" | "Lottery" | "Ticket raffles" | "Vault raffles" | "Vault unlock draw";
   provider: Address;
   /**
-   * "mock": the provider answers like test/mocks/MockRandomness.sol, where whoever calls `fulfill`
-   * picks the number. "unknown": anything else. The app cannot tell the Chainlink adapter from
-   * another contract, so it never says more than that.
+   * "chainlink": it has the code of this repository's adapter and asks Chainlink's own coordinator on this
+   * network. "mock": it answers like test/mocks/MockRandomness.sol, where whoever calls `fulfill` picks the
+   * number. "unknown": anything else.
    */
-  kind: "mock" | "unknown";
+  kind: "chainlink" | "mock" | "unknown";
   /** `kind === "mock"`. */
   isMock: boolean;
 };
@@ -1816,12 +1818,14 @@ export type RandomnessSource = {
 export type FairnessStatus = {
   sources: RandomnessSource[];
   anyMock: boolean;
-  /** At least one provider is not the mock, i.e. is something this app cannot identify. */
+  /** At least one provider is something this app cannot identify. */
   anyUnknown: boolean;
   /** The owner of the contracts, who can replace their randomness providers. */
   owner: Address;
-  /** Whether that owner is a contract (a timelock or multisig could be) rather than a plain account. */
-  ownerIsContract: boolean;
+  /** What that owner is: "timelock" has the code of OpenZeppelin's, "key" is a single key. */
+  ownerKind: "timelock" | "contract" | "key";
+  /** For a timelock: how many seconds every action of the owner waits in public. */
+  ownerDelay?: number;
   /**
    * `maxWagerBps`: the largest wager as a share of the bankroll. `bankrollShareBps`: the part of each
    * edge the bankroll keeps. Undefined, like the two below, when the deployment leaves the part out.
@@ -1843,6 +1847,30 @@ async function isMockRandomness(client: Client, provider: Address): Promise<bool
     if (!refused) throw error;
     return false;
   }
+}
+
+/** Chainlink's VRF v2.5 coordinators, from docs.chain.link/vrf/v2-5/supported-networks. */
+const COORDINATORS: Record<number, Address> = {
+  1: "0xD7f86b4b8Cae7D942340FF628F82735b7a20893a",
+  8453: "0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634",
+  11155111: "0x9DdfaCa8183c41ad55329BdeeD9F6A8d53168B1B",
+  84532: "0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE",
+};
+const adapterAbi = parseAbi(["function coordinator() view returns (address)"]);
+const timelockAbi = parseAbi(["function getMinDelay() view returns (uint256)"]);
+
+async function readProviderKind(client: Client, provider: Address): Promise<RandomnessSource["kind"]> {
+  if (!isKnownCode(await getCode(client, { address: provider }), chainlinkAdapterCode)) return (await isMockRandomness(client, provider)) ? "mock" : "unknown";
+  // the adapter's own code answers here, so the answer can be believed
+  const coordinator = await readContract(client, { address: provider, abi: adapterAbi, functionName: "coordinator" });
+  return coordinator === COORDINATORS[client.chain?.id ?? 0] ? "chainlink" : "unknown";
+}
+
+async function readOwnerKind(client: Client, owner: Address): Promise<Pick<FairnessStatus, "ownerKind" | "ownerDelay">> {
+  const code = await getCode(client, { address: owner });
+  if (!code || code === "0x" || isDelegatedKey(code)) return { ownerKind: "key" };
+  if (!isKnownCode(code, timelockCode)) return { ownerKind: "contract" };
+  return { ownerKind: "timelock", ownerDelay: Number(await readContract(client, { address: owner, abi: timelockAbi, functionName: "getMinDelay" })) };
 }
 
 async function readGamesTerms(client: Client, d: Deployment): Promise<FairnessStatus["games"]> {
@@ -1889,14 +1917,14 @@ export async function readFairnessStatus(client: Client, d: Deployment): Promise
     readPotTerms(client, d.lottery),
     readPotTerms(client, d.ticketRaffle),
   ]);
-  const [mocks, ownerCode] = await Promise.all([Promise.all(providers.map((provider) => isMockRandomness(client, provider))), getCode(client, { address: owner })]);
-  const sources = draws.map(([module], i): RandomnessSource => ({ module, provider: providers[i], kind: mocks[i] ? "mock" : "unknown", isMock: mocks[i] }));
+  const [kinds, ownerFacts] = await Promise.all([Promise.all(providers.map((provider) => readProviderKind(client, provider))), readOwnerKind(client, owner)]);
+  const sources = draws.map(([module], i): RandomnessSource => ({ module, provider: providers[i], kind: kinds[i], isMock: kinds[i] === "mock" }));
   return {
     sources,
-    anyMock: mocks.some(Boolean),
-    anyUnknown: mocks.some((mock) => !mock),
+    anyMock: kinds.includes("mock"),
+    anyUnknown: kinds.includes("unknown"),
     owner,
-    ownerIsContract: ownerCode !== undefined && ownerCode !== "0x",
+    ...ownerFacts,
     games,
     lottery,
     ticketRaffle,

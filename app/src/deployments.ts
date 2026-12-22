@@ -4,3 +4,6 @@ import { deployments as publicDeployments, type Deployment } from "./generated/a
 import { LOCAL_CHAIN_ID, localDeployment } from "./local";
 
 export const deployments: Partial<Record<number, Deployment>> = localDeployment ? { ...publicDeployments, [LOCAL_CHAIN_ID]: localDeployment } : publicDeployments;
+
+/** Where a deployment's history begins: nothing before this block can concern it. */
+export const firstBlock = (deployment: Deployment): bigint => BigInt(deployment.deployBlock ?? 0);

@@ -1,5 +1,6 @@
 // The optional parts: the games, and what "provably fair" does and does not mean.
 import type { ReactNode } from "react";
+import { LIVE_ON } from "../chains";
 import { href } from "../routes";
 import { FairnessWalk } from "../viz/FairnessWalk";
 import { openDemo } from "./go";
@@ -149,8 +150,10 @@ export function FairnessStory() {
       <div className="lp-fair-foot">
         <p className="notice" role="note">
           "Provably fair" means only that the draw can be checked; it says nothing about the expected return, which is negative in
-          every game. The contracts are written for Chainlink VRF; its real coordinator accepted a request on a copy of Ethereum, but no answer from it has been seen on a public network yet. The demo and
-          local test chains use numbers that are not fair play, and the app says so on every game screen.
+          every game. {LIVE_ON
+            ? `On ${LIVE_ON} the numbers come from Chainlink VRF.`
+            : "The contracts are written for Chainlink VRF; its real coordinator accepted a request on a copy of Ethereum, but no answer from it has been seen on a public network yet."}{" "}
+          The demo and local test chains use numbers that are not fair play, and the app says so on every game screen.
         </p>
         <a className="btn secondary" href={href("/fairness")}>
           The full fairness page

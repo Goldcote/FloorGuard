@@ -3,7 +3,7 @@
 // stay readable at any width); the moving point is re-rendered about ten times a second while the
 // chart is on screen, and once a second under reduced motion.
 import { useMemo, useRef, useState } from "react";
-import { duration } from "../lib/format";
+import { duration, fixed } from "../lib/format";
 import { auctionEndsAt, auctionPriceAt, auctionSeries, bidAhead, bidAt, bidPolyline, bidReachesBaseAt, bidReachesCapAt, bidSegments, DAY, ENGINE, pathOf, scale, ticks, toEth, type AuctionShape, type BidConfig, type Climb } from "./curves";
 import { useFrame, useInView, useReducedMotion, useWidth } from "./motion";
 
@@ -287,7 +287,7 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
           <g key={k} className="axis">
             <line x1={m.l} x2={width - m.r} y1={y(h.p)} y2={y(h.p)} />
             <text x={m.l - 8} y={y(h.p) + 4} textAnchor="end">
-              {h.p >= 10 ? h.p.toFixed(1) : h.p.toFixed(2)}
+              {fixed(h.p, h.p >= 10 ? 1 : 2)}
             </text>
             {(!small || k % 2 === 0) && (
               <text className="axis-x" x={x(h.t)} y={H - 10} textAnchor={k === 0 ? "start" : "middle"}>
@@ -305,7 +305,7 @@ export function AuctionChart({ auction, halfLife, clock, height = 280 }: { aucti
             reserve {fmt(reserve, 3)} ETH
           </text>
           <text className="axis-label" x={m.l - 8} y={H - m.b + 4} textAnchor="end">
-            {reserve.toFixed(2)}
+            {fixed(reserve)}
           </text>
         </g>
         <line className="drop-line" x1={px} x2={px} y1={py} y2={H - m.b} />

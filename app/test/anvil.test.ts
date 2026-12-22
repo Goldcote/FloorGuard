@@ -339,7 +339,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(fairness.sources[4].provider).toBe(d.vaultRandomness);
     expect(fairness).toMatchObject({
       owner,
-      ownerIsContract: false,
+      ownerKind: "key",
       games: { edgeBps: 200n, minBet: parseEther("0.001"), maxExposureBps: 100n, maxTotalExposureBps: 2_000n, refundTimeout: REFUND, maxWagerBps: 100n, bankrollShareBps: 5_000n },
       lottery: { feeBps: 500n, minPot: parseEther("0.05") },
       ticketRaffle: { feeBps: 500n, minPot: parseEther("0.05") },
@@ -789,7 +789,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(await revertOf(owner, cancelTicketRaffleCall(d, 1n))).toMatchObject({ name: "TicketsAlreadySold" });
     expect(await revertOf(buyer, buyTicketsCall(d, 1n, 39, price))).toMatchObject({
       name: "SoldOut",
-      message: "Only 38 ticket(s) are left (and at least one must be bought).",
+      message: "Tickets left: 38. Buy at least one, and no more than that.",
     });
     expect(await revertOf(buyer, settleTicketRaffleCall(d, 1n))).toMatchObject({ name: "WrongStatus" });
     expect(await revertOf(buyer, refundTicketsCall(d, 1n))).toMatchObject({ name: "WrongStatus" });

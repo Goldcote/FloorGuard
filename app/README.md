@@ -97,10 +97,12 @@ What each of the non-game pages shows:
   using it loads the WalletConnect SDK (a separate chunk bundled with the app) which connects to
   WalletConnect/Reown's relay and API servers and may load its modal's assets from their servers.
   Those are third-party network calls; the exact list is theirs and has not been audited here.
-- **Chains**: anvil, Ethereum, Sepolia, Base and Base Sepolia, each on its public RPC unless
+- **Chains**: Ethereum, Sepolia, Base and Base Sepolia, each on its public RPC unless
   `VITE_MAINNET_RPC_URL`, `VITE_SEPOLIA_RPC_URL`, `VITE_BASE_RPC_URL` or `VITE_BASE_SEPOLIA_RPC_URL`
-  is set. A chain without a `deployments/<chainId>.json` shows "No deployment found for this chain"
-  and is never queried.
+  is set. The app offers only those with a `deployments/<chainId>.json`, real networks before test
+  networks (`src/chains.ts`); while there is none it offers all four, each showing "No deployment found
+  for this chain", and never queries them. The front page's sentences about where the contracts run
+  follow from the same files, so they change by themselves with the first deployment.
 
 Real Rabby and MetaMask extensions have not been tested. For development, opening the dev server with
 `?mock-wallets` in the URL (for example `http://localhost:5173/?mock-wallets#/app`) announces two
@@ -114,8 +116,14 @@ Every settled bet, spin, lottery round and ticket raffle has a **Verify** button
 events, recomputes the payout step by step in the browser and shows it next to what the contract
 paid, with the settlement transaction (linked to the block explorer on chains that have one). The
 **Fairness** page explains the rules from `docs/FAIRNESS.md` and shows, for the connected chain, each
-module's randomness provider and whether it is the local mock, who owns Games and whether that is a
-contract, and the current edge, fees and limits. On a chain whose provider is the mock, every game
+module's randomness provider, who owns the contracts, and the current edge, fees and limits.
+
+A name proves nothing, so the app recognises contracts by their code (`src/lib/knownCode.ts`). A
+provider counts as Chainlink's only if its code is this project's adapter, compared against the
+fingerprint `npm run sync` takes from the build, and it answers to Chainlink's own coordinator for
+that network. The owner counts as a timelock only if its code is OpenZeppelin's `TimelockController`
+as built here, and the page then shows its delay; a plain key and any other contract are named as
+such. On a chain whose provider is the local mock or a contract the app does not recognise, every game
 screen says so. Vault raffle draws emit only the winner, so they cannot be recomputed.
 
 ## Run against a local anvil chain
@@ -271,7 +279,7 @@ cast send <treasury> "setProjectShare(address,address,uint16)" <collection> <rec
 `src/generated/` is produced by `scripts/sync-contracts.mjs`:
 
 ```sh
-npm run sync             # rewrite src/generated/abis.ts and addresses.ts (public chains only)
+npm run sync             # rewrite abis.ts, codes.ts and addresses.ts (public chains only)
 npm run sync -- --local  # also write the local anvil chain to src/generated/addresses.local.ts
 npm run sync -- --check  # write nothing, exit 1 if src/generated/ is out of date
 ```
@@ -281,8 +289,10 @@ npm run sync -- --check  # write nothing, exit 1 if src/generated/ is out of dat
   every custom error of every contract (used to decode reverts that bubble up from a nested contract).
   It is checked in so the app builds without Foundry. If the Foundry artifacts are missing, the script
   leaves the existing file alone. Run `forge build` and then `npm run sync` whenever a contract changes.
-- `addresses.ts`: one entry per `../deployments/<chainId>.json`, except the local chain. It is
-  checked in and never carries a local deployment.
+- `addresses.ts`: one entry per `../deployments/<chainId>.json`, except the local chain, with the block
+  its events start at. It is checked in and never carries a local deployment.
+- `codes.ts`: the fingerprints of this project's Chainlink adapter and of its timelock, with the places
+  where each deployment differs (its own addresses) left out. See "Fairness and Verify".
 - `addresses.local.ts` (git-ignored, only with `--local`): the entry for chain 31337. Only a
   development build, or one built with `VITE_ENABLE_LOCAL=1`, imports it. Without it the app shows
   "No deployment found for this chain" on anvil until you deploy and run `npm run sync -- --local`.
@@ -293,25 +303,33 @@ The anvil chain and its transport, the local test account, the first-visit probe
 `127.0.0.1:8545`, the "Local only" mock-settle and mock-draw buttons and the local deployment's
 addresses all sit behind one build-time switch (`src/local.ts`): `import.meta.env.DEV`, or
 `VITE_ENABLE_LOCAL=1` for a production build that is meant for a local chain. A production build
-without the flag makes no request to a loopback address, its default chain is Ethereum, and
-`grep -ri "local test account" dist/` finds nothing. `VITE_ANVIL_RPC_URL` is refused unless it is a
+without the flag makes no request to a loopback address, its default chain is the first one with a
+deployment (Ethereum while there is none), and `grep -ri "local test account" dist/` finds nothing. `VITE_ANVIL_RPC_URL` is refused unless it is a
 loopback address, and the local test account re-checks the node's chain id before it forwards a
 transaction.
 
-## Base Sepolia
+## On a public network
 
-Deploy with `script/Deploy.s.sol` (see its header for the VRF environment variables), which writes
-`deployments/84532.json`, then `npm run sync`. Optional settings, in `app/.env.local`:
+`script/deploy-testnet.sh` puts the whole protocol on Base Sepolia ([docs/TESTNET.md](../docs/TESTNET.md));
+[docs/LAUNCH.md](../docs/LAUNCH.md) is the way to Ethereum. Both end with a `deployments/<chainId>.json`,
+which `npm run sync` turns into the app's addresses. Optional settings, in `app/.env.local`:
 
 | Variable | Purpose |
 | --- | --- |
 | `VITE_BASE_SEPOLIA_RPC_URL` | RPC endpoint. Defaults to the chain's public RPC. |
-| `VITE_LOGS_FROM_BLOCK` | First block to scan for event logs. Set it to the deployment block. Logs are read in windows (`VITE_LOGS_WINDOW` blocks, 9000 by default) and what was scanned is kept in memory, so a refresh only asks for the new blocks; a scan that would need more than 40 windows starts later instead and says so in the console. If the log query fails, the offer list falls back to reading the most recent 200 offer ids directly; the bet list has no fallback (bets cannot be enumerated on-chain) and shows an error. The connected account's own offers and open bets are always looked up by their indexed topic, so they cannot be crowded out of the lists. |
-| `VITE_LOGS_WINDOW` | Largest block range of one `eth_getLogs` request. |
+| `VITE_LOGS_WINDOW` | Largest block range of one `eth_getLogs` request, 9000 by default. |
 | `VITE_ANVIL_RPC_URL` | Local node URL, development only. Defaults to `http://127.0.0.1:8545`; anything but a loopback address is ignored. |
 | `VITE_ENABLE_LOCAL` | `1` keeps the local-development machinery in a production build. Leave it unset for anything public. |
 | `VITE_PUBLIC_URL` | Where the build will be hosted. `npm run site` sets it; shared links then point at the pages with pictures. |
 | `VITE_DEMO_ONLY` | `1` builds the demo alone: no Live mode, no wallet connectors, no wallet discovery. Use it wherever the headers below cannot be sent or the origin is shared, such as GitHub Pages. |
+
+Event logs are read from the block of the deployment (its file says which) in windows of
+`VITE_LOGS_WINDOW` blocks. What was scanned is kept in memory, so a refresh only asks for the new
+blocks; a scan that would need more than 40 windows starts later instead and says so in the console.
+If the log query fails, the offer list falls back to reading the most recent 200 offer ids directly; the
+bet list has no fallback (bets cannot be enumerated on-chain) and shows an error. The connected
+account's own offers and open bets are always looked up by their indexed topic, so they cannot be
+crowded out of the lists.
 
 Reads made together go out as one multicall3 call on chains that have the contract (the public ones
 do; a bare anvil does not, and they are then sent one by one). Polling follows the chain's block
@@ -363,8 +381,8 @@ Cross-Origin-Opener-Policy: same-origin-allow-popups
 - With WalletConnect enabled, its relay and API origins have to be added to `connect-src` (and its
   modal's assets to the relevant directives); they are WalletConnect's, not this app's, and have
   not been audited here.
-- Checklist before publishing a build: `VITE_ENABLE_LOCAL` unset; `VITE_LOGS_FROM_BLOCK` set to the
-  deployment block; RPC URLs set and listed in `connect-src`; `npm run sync -- --check` clean;
+- Checklist before publishing a build: `VITE_ENABLE_LOCAL` unset; at least one network with a
+  deployment and its first block; RPC URLs set and listed in `connect-src`; `npm run sync -- --check` clean;
   `grep -rE "127\.0\.0\.1|localhost:8545" dist/` and `grep -ri "local test account" dist/` empty;
   no inline script or style in `index.html`. `npm run site` checks all of these and exits with an
   error if one fails. The last item is yours: the headers above, verified on the live origin.

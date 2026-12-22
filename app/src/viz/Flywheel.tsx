@@ -6,6 +6,7 @@
 // Value only moves when something happened: `emit` sends one particle along one flow. There is no
 // ambient traffic, so the diagram never suggests activity that did not take place.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, type KeyboardEvent } from "react";
+import { fixed } from "../lib/format";
 import { clamp, easeInOut, pageHidden, prefersReducedMotion } from "./motion";
 
 /** Where a budget's money comes from. Royalties reach every deployment; the others depend on what is deployed. */
@@ -444,12 +445,12 @@ export const Flywheel = forwardRef<
         </text>
         {limited && (
           <text className="fly-sub warn" x={n.bid.w - pad} y={pad + fs.cap + fs.sub + 5} fontSize={fs.sub} textAnchor="end">
-            climb {data.curve.toFixed(3)}
+            climb {fixed(data.curve, 3)}
           </text>
         )}
         <line className="bid-cap" x1={chart.x} x2={chart.x + chart.w} y1={cap.y} y2={cap.y} />
         <text className="fly-sub" x={chart.x + chart.w} y={cap.y - 4} fontSize={fs.sub - 1} textAnchor="end">
-          cap {data.bidCap.toFixed(2)}
+          cap {fixed(data.bidCap)}
         </text>
         <path className="bid-proj" d={ahead} />
         <path className="bid-area" d={`${climbed} L${bx},${chart.y + chart.h} L${start.x},${chart.y + chart.h} Z`} />
@@ -520,7 +521,7 @@ export const Flywheel = forwardRef<
         </text>
         {data.auction && (
           <text className="fly-flag ok" x={n.auction.w - pad} y={pad + fs.cap} fontSize={fs.cap} textAnchor="end">
-            {data.auction.price.toFixed(digits)} ETH
+            {fixed(data.auction.price, digits)} ETH
           </text>
         )}
         <path className="auction-curve" d={curve} />

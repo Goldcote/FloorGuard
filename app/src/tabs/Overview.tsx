@@ -16,7 +16,7 @@ import { auctionEndsAt, toEth } from "../viz/curves";
 import { Flywheel, type FlyData, type FlyFlow, type FlyHandle, type FlySource, type FlyTile } from "../viz/Flywheel";
 import { Num, useWidth } from "../viz/motion";
 import { LiveDot } from "../viz/parts";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 
 const f4 = (n: number) => n.toFixed(4);
 
@@ -103,7 +103,7 @@ function Machine({ collection, o, now, has }: { collection: Address; o: Overview
     [has.marketplace, has.games, has.pots],
   );
   const vault = useRead(["vault"], readHoldings);
-  const activity = useRead(["activity", collection], (client, dep) => readActivity(client, dep, collection, LOGS_FROM_BLOCK));
+  const activity = useRead(["activity", collection], (client, dep) => readActivity(client, dep, collection, firstBlock(dep)));
   const bid = o.floorBid;
 
   const held = (vault.data?.holdings ?? []).filter((h) => h.collection.toLowerCase() === collection.toLowerCase() && h.status !== HoldingStatus.Released && h.status !== HoldingStatus.None);
@@ -171,7 +171,7 @@ export function Overview({ collection }: { collection: Address }) {
   const lines = howItWorks(has);
   const query = useRead(["overview", collection, user], (client, dep) => readOverview(client, dep, collection, user));
   const pledges = useRead(["pledges", collection, user], (client, dep) => readPledges(client, dep, collection, user));
-  const activity = useRead(["activity", collection], (client, dep) => readActivity(client, dep, collection, LOGS_FROM_BLOCK));
+  const activity = useRead(["activity", collection], (client, dep) => readActivity(client, dep, collection, firstBlock(dep)));
 
   return (
     <>

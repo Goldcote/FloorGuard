@@ -27,7 +27,7 @@ import { abortableAt, lotteryWouldRefund, LOTTERY_STATUS_NAMES, LotteryStatus as
 import { sound } from "../lib/sound";
 import { useTx, single } from "../tx";
 import { ActionButton, Addr, Badge, Card, Empty, QueryView, Time } from "../ui";
-import { LOGS_FROM_BLOCK } from "../wagmi";
+import { firstBlock } from "../deployments";
 import { PlayNotices } from "./gamesShared";
 import { VerifyButton } from "./Verify";
 
@@ -201,7 +201,7 @@ function RoundStage({ round, t, collection, preview }: { round: LotteryRound; t:
   useRevealClock();
 
   const won = round.status === S.Won;
-  const proofQuery = useRead(["drawProof", "lottery", round.id.toString()], (c, dep) => readDrawProof(c, dep, "lottery", round.id, LOGS_FROM_BLOCK), won && !preview);
+  const proofQuery = useRead(["drawProof", "lottery", round.id.toString()], (c, dep) => readDrawProof(c, dep, "lottery", round.id, firstBlock(dep)), won && !preview);
   const proof = preview ? preview.proof : proofQuery.data;
   const key = `lottery:${chainId}:${round.id}`;
   const phase: RevealPhase = observeReveal(key, round.status === S.Open || round.status === S.Drawing ? "pending" : won && proof ? "settled" : "other", DRAW_REVEAL_MS);

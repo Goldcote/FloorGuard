@@ -2,6 +2,7 @@
 // (src/viz/HeroScene.tsx) that reads the simulation in this tab. The two are never mixed: the card is
 // real past sales, the scene is play money, and each says so.
 import { useRef, useState } from "react";
+import { LIVE_ON, ONLY_TEST_NETWORKS } from "../chains";
 import { useMode } from "../demo/mode";
 import { demoReads } from "../demo/sim";
 import { eth } from "../lib/format";
@@ -85,7 +86,10 @@ export function Hero() {
             Try the demo
           </button>
         </div>
-        <p className="muted small hero-fine">No token to buy and no new marketplace to move to. The contracts are not live yet: the demo runs on play money, in your browser.</p>
+        <p className="muted small hero-fine">
+          No token to buy and no new marketplace to move to.{" "}
+          {LIVE_ON ? `The contracts run on ${LIVE_ON}${ONLY_TEST_NETWORKS ? ", with test money" : ""}. The demo runs on play money, in your browser.` : "The contracts are not live yet: the demo runs on play money, in your browser."}
+        </p>
       </div>
       <CheckCard />
     </section>

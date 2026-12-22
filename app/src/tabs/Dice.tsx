@@ -24,13 +24,13 @@ import {
 } from "../fx";
 import { useChainTime, useMoney, useProtocol, useRead } from "../hooks";
 import { playCall } from "../lib/calls";
-import { bps, duration, eth } from "../lib/format";
+import { betNumber, bps, duration, eth } from "../lib/format";
 import { parseEth } from "../lib/parse";
 import { maxGameWager, readGameQuote, recomputeBet, type GameBet } from "../lib/reads";
 import { sound } from "../lib/sound";
 import { useTx, single } from "../tx";
 import { ActionButton, Card, QueryView } from "../ui";
-import { BetList, betPhase, edgeSplit, GAMES_NOTICE, HouseStats, OwedRow, PlayNotices, SessionNet, useGames, usePlacing, WagerControl, wagerBlocked } from "./gamesShared";
+import { BetList, betPhase, edgeSplit, GAMES_NOTICE, HouseStats, OwedRow, PlayNotices, SessionNet, useGames, usePlacing, useWager, WagerControl, wagerBlocked } from "./gamesShared";
 
 type Mode = "dice" | "coin";
 const PRESETS = [10, 25, 50, 75, 90];
@@ -262,10 +262,10 @@ export function Dice({ collection }: { collection: Address }) {
   const { run } = useTx();
   const [mode, setMode] = useState<Mode>("dice");
   const [chanceChoice, setChance] = useState(50);
-  const [wagerText, setWagerText] = useState("0.01");
   const [preview, setPreview] = useState<GameBet>();
   const [width, setWidth] = useState(0);
   const { games, bets } = useGames(collection);
+  const [wagerText, setWagerText] = useWager(games.data, (g) => maxGameWager(g, 5_000));
   const particles = useParticles();
   const stage = useRef<HTMLDivElement>(null);
   const arena = useRef<HTMLDivElement>(null);
@@ -411,9 +411,9 @@ export function Dice({ collection }: { collection: Address }) {
                         ? "Set a wager and flip."
                         : "Drag the edge of the win zone, set a wager and roll."
                       : phase === "pending"
-                        ? `Bet #${latest.requestId} is in the air…`
+                        ? `Bet #${betNumber(latest.requestId)} is in the air…`
                         : latest.status === "refunded"
-                          ? `Bet #${latest.requestId} was refunded: the wager came back.`
+                          ? `Bet #${betNumber(latest.requestId)} was refunded: the wager came back.`
                           : !result
                             ? " "
                             : isWin

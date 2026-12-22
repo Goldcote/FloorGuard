@@ -1,12 +1,13 @@
 // Where the project stands, without decoration. The full record is docs/AUDIT.md; when a line here
 // changes, it changes there first.
+import { LIVE_ON, ONLY_TEST_NETWORKS } from "../chains";
 import { REPO_URL } from "../lib/links";
 import { useRoyalties } from "../viz/floorCheck";
 
 const UNVERIFIED = [
   "The contracts, by a professional auditor. Reviews by AI agents find real faults, and they also miss some.",
   "How it behaves on a public network, over weeks, with real people.",
-  "An answer from the live Chainlink coordinator. On the copy of Ethereum it accepted the request, but a copy cannot answer.",
+  ...(LIVE_ON ? [] : ["An answer from the live Chainlink coordinator. On copies of Ethereum and Base Sepolia it accepted the request, but a copy cannot answer."]),
   "The web app with a real browser wallet, and the app's own security.",
 ];
 
@@ -26,8 +27,11 @@ export function Status() {
           <span>No professional auditor has gone through the contracts. Do not use them with real money.</span>
         </div>
         <div className="status-flag warn">
-          <strong>Not live yet</strong>
-          <span>No public network runs it. The launch has been rehearsed from start to finish on a copy of Ethereum.</span>
+          <strong>{!LIVE_ON ? "Not live yet" : ONLY_TEST_NETWORKS ? "On a test network" : "Live"}</strong>
+          <span>
+            {LIVE_ON ? `The contracts run on ${LIVE_ON}.` : "No public network runs it."}
+            {(!LIVE_ON || ONLY_TEST_NETWORKS) && " The launch has been rehearsed from start to finish on a copy of Ethereum."}
+          </span>
         </div>
         <div className="status-flag warn">
           <strong>An owner exists</strong>

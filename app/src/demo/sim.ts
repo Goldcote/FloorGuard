@@ -885,7 +885,7 @@ export const demoReads = {
   activity: (): R.ActivityItem[] => s.activity.slice(0, 12),
   fairness: (): R.FairnessStatus => ({
     sources: (["Games", "Lottery", "Ticket raffles", "Vault raffles", "Vault unlock draw"] as const).map((module) => ({ module, provider: DEMO_DEPLOYMENT.randomness, kind: "mock" as const, isMock: true })),
-    anyMock: true, anyUnknown: false, owner: DEMO_DEPLOYMENT.owner, ownerIsContract: false,
+    anyMock: true, anyUnknown: false, owner: DEMO_DEPLOYMENT.owner, ownerKind: "key",
     games: { edgeBps: EDGE, minBet: MIN_BET, maxExposureBps: 100n, maxTotalExposureBps: 2_000n, refundTimeout: REFUND_TIMEOUT, maxWagerBps: MAX_WAGER_BPS, bankrollShareBps: BANKROLL_SHARE },
     lottery: { feeBps: POT_FEE, minPot: MIN_POT }, ticketRaffle: { feeBps: POT_FEE, minPot: MIN_POT },
   }),
@@ -1332,7 +1332,7 @@ const byContract: Record<string, Record<string, Handler>> = {
       const r = s.raffles.find((x) => x.id === id) ?? fail("This raffle does not exist.");
       const n = Number(count);
       if (r.status !== 1 || demoNow() >= r.endTime) fail("Ticket sales for this raffle have ended.");
-      if (n < 1 || n > r.maxTickets - r.ticketsSold) fail(`Only ${r.maxTickets - r.ticketsSold} ticket(s) are left (and at least one must be bought).`);
+      if (n < 1 || n > r.maxTickets - r.ticketsSold) fail(`Tickets left: ${r.maxTickets - r.ticketsSold}. Buy at least one, and no more than that.`);
       const cost = r.ticketPrice * BigInt(n);
       if (value !== cost) fail(`The payment must be exactly ${wei(cost)}.`);
       pay(cost);
