@@ -1,5 +1,5 @@
-// The only code path that signs anything. Every send is: allowlist -> simulate -> estimate -> budget ->
-// sign -> wait, with a fee bump on the same nonce if the transaction does not get mined.
+// The only code path that signs anything. Every send is: allowlist -> simulate -> estimate -> worth its
+// gas -> budget -> sign -> wait, with a fee bump on the same nonce if the transaction does not get mined.
 import {
   type Abi,
   type Address,
@@ -8,16 +8,19 @@ import {
   type TransactionReceipt,
   type WalletClient,
   decodeErrorResult,
+  getAddress,
+  parseAbi,
 } from "viem";
-import { type EncodedCall, NotAllowedError, assertSendable, encodeAction } from "./allowlist.ts";
+import { type EncodedCall, NotAllowedError, type TargetAddresses, assertSendable, encodeAction } from "./allowlist.ts";
 import type { Cache } from "./cache.ts";
 import { errorText, isRevert } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { type Logger, eth, gwei } from "./logger.ts";
-import type { Action, ActionResult, TargetContract } from "./types.ts";
+import type { Action, ActionContract, ActionResult } from "./types.ts";
 
 export type SenderConfig = Pick<
   Config,
+  | "tasks"
   | "dryRun"
   | "account"
   | "simulateFrom"
@@ -40,8 +43,10 @@ export interface SenderDeps {
   config: SenderConfig;
   client: PublicClient;
   wallet: WalletClient | null;
-  abis: Record<TargetContract, Abi>;
-  addresses: Record<TargetContract, Address>;
+  abis: Record<ActionContract, Abi>;
+  addresses: TargetAddresses;
+  /** The deployment's FloorPledgeFactory, the only one that can vouch for a pledge. Null: there is none. */
+  pledgeFactory: Address | null;
   errorsAbi: Abi;
   cache: Cache;
   log: Logger;
@@ -104,8 +109,12 @@ export function fitsBudget(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const FACTORY_ABI = parseAbi(["function isPledge(address) view returns (bool)"]);
+
 export class Sender {
   private readonly deps: SenderDeps;
+  /** Pledges the factory has vouched for in this run. Only `confirmPledge` adds to it. */
+  private readonly pledges = new Set<Address>();
   private nonce: number | null = null;
   /** Set when nothing more can be sent in this run, with the reason. */
   blocked: string | null = null;
@@ -116,8 +125,9 @@ export class Sender {
     this.deps = deps;
   }
 
-  /** Start a new run: the nonce is read again and the per-run budget starts from zero. */
+  /** Start a new run: nonce and pledges are asked for again and the per-run budget starts from zero. */
   reset(): void {
+    this.pledges.clear();
     this.nonce = null;
     this.blocked = null;
     this.spentThisRun = 0n;
@@ -132,12 +142,22 @@ export class Sender {
     return this.deps.config.account?.address ?? this.deps.config.simulateFrom;
   }
 
+  /** Ask the deployment's own factory whether an address is one of its pledges, once per run. */
+  private async confirmPledge(at: Address): Promise<void> {
+    const { client, pledgeFactory } = this.deps;
+    const pledge = getAddress(at);
+    if (pledgeFactory === null || this.pledges.has(pledge)) return;
+    const answer = await client.readContract({ address: pledgeFactory, abi: FACTORY_ABI, functionName: "isPledge", args: [pledge] });
+    if (answer === true) this.pledges.add(pledge);
+  }
+
   /** Simulate an action without any intention of sending it. Returns the revert reason, or null. */
   async wouldRevert(action: Pick<Action, "contract" | "functionName" | "args">): Promise<string | null> {
     const call = encodeAction(action, this.deps.abis, this.deps.addresses, {
       lotteryAbort: true,
       ticketRaffleAbort: true,
       vaultStartAuction: true,
+      sweep: true,
     });
     return this.simulate(call);
   }
@@ -182,6 +202,7 @@ export class Sender {
     this.deps.log.event(level, "action", {
       task: action.task,
       contract: action.contract,
+      at: action.at,
       function: action.functionName,
       args: action.args,
       reason: action.reason,
@@ -203,14 +224,23 @@ export class Sender {
     const failed = (detail: string, extra: Partial<ActionResult> = {}): ActionResult => ({ action, status: "failed", detail, ...extra });
 
     // 1. allowlist, in the one place that defines it
+    if (action.contract === "floorPledge" && action.at !== undefined) {
+      try {
+        await this.confirmPledge(action.at);
+      } catch (error) {
+        return failed(`could not ask the factory whether ${action.at} is a pledge: ${errorText(error)}`);
+      }
+    }
     let call: EncodedCall;
     try {
-      call = encodeAction(action, this.deps.abis, this.deps.addresses, {
+      const optIns = {
         lotteryAbort: config.lotteryAbort,
         ticketRaffleAbort: config.ticketRaffleAbort,
         // starting and restarting an auction are the same function
         vaultStartAuction: config.vaultStartAuction || config.vaultRestartAuction,
-      });
+        sweep: config.tasks.sweep,
+      };
+      call = encodeAction(action, this.deps.abis, this.deps.addresses, optIns, this.pledges);
     } catch (error) {
       if (error instanceof NotAllowedError) return failed(error.message);
       return failed(`could not encode the call: ${errorText(error)}`);
@@ -233,6 +263,19 @@ export class Sender {
     const gas = gasEstimate + (gasEstimate * config.gasLimitMarginBps) / 10_000n;
     if (gas > config.maxGasPerTx) {
       return skipped(`needs ${gas} gas, above the limit of ${config.maxGasPerTx} per transaction`, { ...base, gasEstimate });
+    }
+    if (action.worth !== undefined) {
+      const { wei, times } = action.worth;
+      let cost: bigint;
+      try {
+        cost = gasEstimate * (await this.gasPrice());
+      } catch (error) {
+        return failed(`could not read gas prices: ${errorText(error)}`, base);
+      }
+      if (wei < times * cost) {
+        const needed = times === 1n ? eth(cost) : `${eth(times * cost)}, ${times} times its gas`;
+        return { action, status: "waiting", detail: `it is worth ${eth(wei)}, less than ${needed}`, ...base, gasEstimate };
+      }
     }
 
     if (config.dryRun || !config.account || !this.deps.wallet) {
@@ -266,20 +309,33 @@ export class Sender {
     }
   }
 
-  private async currentFees(): Promise<Fees | null> {
+  /** What the network asks for now. `baseFee` is null, and only `gasPrice` counts, on chains without EIP-1559. */
+  private async prices(): Promise<{ baseFee: bigint | null; tip: bigint; gasPrice: bigint }> {
     const { client, config } = this.deps;
     const block = await client.getBlock({ blockTag: "latest" });
     const baseFee = block.baseFeePerGas ?? null;
-    if (baseFee === null) {
-      return chooseFees(null, 0n, await client.getGasPrice(), config.maxFeePerGasWei, config.maxPriorityFeePerGasWei);
-    }
+    if (baseFee === null) return { baseFee, tip: 0n, gasPrice: await client.getGasPrice() };
     let tip: bigint;
     try {
       tip = await client.estimateMaxPriorityFeePerGas();
     } catch {
       tip = config.maxPriorityFeePerGasWei;
     }
-    return chooseFees(baseFee, tip, 0n, config.maxFeePerGasWei, config.maxPriorityFeePerGasWei);
+    return { baseFee, tip, gasPrice: 0n };
+  }
+
+  private async currentFees(): Promise<Fees | null> {
+    const { maxFeePerGasWei, maxPriorityFeePerGasWei } = this.deps.config;
+    const { baseFee, tip, gasPrice } = await this.prices();
+    return chooseFees(baseFee, tip, gasPrice, maxFeePerGasWei, maxPriorityFeePerGasWei);
+  }
+
+  /** What one unit of gas costs in the next block, in wei: an expectation, not the ceiling a send allows. */
+  async gasPrice(): Promise<bigint> {
+    const { maxPriorityFeePerGasWei } = this.deps.config;
+    const { baseFee, tip, gasPrice } = await this.prices();
+    if (baseFee === null) return gasPrice;
+    return baseFee + (tip > maxPriorityFeePerGasWei ? maxPriorityFeePerGasWei : tip);
   }
 
   /**
@@ -306,7 +362,7 @@ export class Sender {
 
   private async submit(call: EncodedCall, gas: bigint, nonce: number, fees: Fees): Promise<Hex> {
     // the last look at the bytes before they are signed
-    assertSendable({ to: call.to, data: call.data, value: 0n }, this.deps.addresses);
+    assertSendable({ to: call.to, data: call.data, value: 0n }, this.deps.addresses, this.pledges);
     const wallet = this.deps.wallet!;
     const common = { account: this.deps.config.account!, chain: wallet.chain, to: call.to, data: call.data, value: 0n, gas, nonce } as const;
     return fees.type === "eip1559"

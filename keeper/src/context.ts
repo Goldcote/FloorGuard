@@ -2,7 +2,8 @@ import type { Abi, PublicClient } from "viem";
 import type { Cache } from "./cache.ts";
 import { type Abis, type Deployment, Reader } from "./chain.ts";
 import type { Config } from "./config.ts";
-import type { Logger } from "./logger.ts";
+import { type Logger, describeCall } from "./logger.ts";
+import type { OpenSea } from "./opensea.ts";
 import type { Sender } from "./sender.ts";
 import type { Decision, Finding, TaskName, TaskReport } from "./types.ts";
 
@@ -14,6 +15,8 @@ export interface Ctx {
   deployment: Deployment;
   cache: Cache;
   sender: Sender;
+  /** Only while the sweep task is on. */
+  opensea: OpenSea | null;
   log: Logger;
 }
 
@@ -45,9 +48,7 @@ export async function carryOut(ctx: Ctx, task: TaskName, decision: Decision): Pr
 
 /** What a result means for a human: a call the keeper believed in that did not go through. */
 export function findingsOf(task: TaskName, result: TaskReport["results"][number]): Finding[] {
-  const call = `${result.action.contract}.${result.action.functionName}(${result.action.args
-    .map((a) => (Array.isArray(a) ? `${a.length} accounts` : String(a)))
-    .join(", ")})`;
+  const call = describeCall(result.action);
   if (result.status === "skipped" && result.detail?.startsWith("simulation reverted")) {
     return [{ task, level: "warn", code: "simulation_reverted", message: `${call}: ${result.detail}` }];
   }

@@ -5,13 +5,13 @@ import { type PublicClient, parseAbi, parseEther, parseGwei } from "viem";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Cache, fingerprintOf, utcDay } from "../src/cache.ts";
 import { errorText, isRevert, mapLimit, namedOutputs, parseDeployment, range } from "../src/chain.ts";
-import { ConfigError, describeConfig, loadConfig, mergeConfigFile, redactUrl } from "../src/config.ts";
+import { ConfigError, KEEPER_DIR, describeConfig, loadConfig, mergeConfigFile, redactUrl } from "../src/config.ts";
 import { firstOpen } from "../src/context.ts";
 import { decryptKeystore, encryptKeystore } from "../src/keystore.ts";
 import { jsonSafe, makeLogger, renderSummary } from "../src/logger.ts";
 import { blockRanges, getLogsChunked, scanFrom } from "../src/logs.ts";
 import { EXIT, exitCodeOf, nextDelaySeconds } from "../src/runner.ts";
-import type { RunReport, TaskReport } from "../src/types.ts";
+import { type RunReport, TASK_NAMES, type TaskReport } from "../src/types.ts";
 import { A } from "./helpers.ts";
 
 // anvil's well-known development key #1 and its address
@@ -98,10 +98,11 @@ describe("configuration", () => {
     expect(decryptKeystore(JSON.stringify(vector), "testpassword")).toBe("0x7a28b5ba57c53603b0b07b56bba752f7784bf506fa95edc395f5cf6c7514fe9d");
   });
 
-  it("has a switch for every task, all on by default", () => {
-    const all = loadConfig({ ...BASE });
-    expect(Object.values(all.tasks).every(Boolean)).toBe(true);
-    expect(Object.keys(all.tasks)).toEqual(["prediction", "points", "vaultRaffle", "lottery", "ticketRaffle", "games", "vault", "monitor"]);
+  it("has a switch for every task, all on by default but the sweep, which buys on the open market", () => {
+    const { sweep, ...others } = loadConfig({ ...BASE }).tasks;
+    expect(sweep).toBe(false);
+    expect(Object.values(others).every(Boolean)).toBe(true);
+    expect(Object.keys(others)).toEqual(["prediction", "points", "vaultRaffle", "lottery", "ticketRaffle", "games", "vault", "pledges", "monitor"]);
     const some = loadConfig({ ...BASE, KEEPER_TASK_VAULT_RAFFLE: "off", KEEPER_TASK_TICKET_RAFFLE: "0", KEEPER_TASK_GAMES: "false" });
     expect(some.tasks).toMatchObject({ vaultRaffle: false, ticketRaffle: false, games: false, prediction: true, monitor: true });
   });
@@ -167,6 +168,23 @@ describe("configuration", () => {
     expect(describeConfig(loadConfig({ ...BASE, KEEPER_RPC_URL: "https://x.io/v3/SECRET" })).rpcUrl).not.toContain("SECRET");
     expect(errorText(new Error("HTTP request failed.\nURL: https://x.io/v3/SECRET"))).toBe("HTTP request failed.");
     expect(errorText({ shortMessage: "failed at https://x.io/v3/SECRET now" })).toBe("failed at <url> now");
+  });
+
+  it("is described in .env.example: every setting, with its default", () => {
+    const example = readFileSync(join(KEEPER_DIR, ".env.example"), "utf8");
+    const lines = [...example.matchAll(/^#?(KEEPER_\w+)=(.*)$/gm)].map(([, name, value]) => [name!, value!] as const);
+    const source = readFileSync(join(KEEPER_DIR, "src", "config.ts"), "utf8");
+    const settings = new Set([
+      ...[...source.matchAll(/"(KEEPER_\w+)"|\benv\.(KEEPER_\w+)/g)].map((m) => (m[1] ?? m[2])!),
+      ...TASK_NAMES.map((task) => `KEEPER_TASK_${task.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`),
+    ]);
+    expect(lines.map(([name]) => name).sort()).toEqual([...settings].sort());
+
+    // taken at their word, the lines change nothing, less the few that show an example instead of a default
+    const examples = ["KEEPER_KEYSTORE", "KEEPER_KEYSTORE_PASSWORD_FILE", "KEEPER_CACHE_FILE", "KEEPER_CONFIG"];
+    const stated = lines.filter(([name, value]) => !examples.includes(name) && !value.includes("<"));
+    const options = { base: KEEPER_DIR };
+    expect(loadConfig(Object.fromEntries(stated), options)).toEqual(loadConfig({ ...BASE }, options));
   });
 });
 

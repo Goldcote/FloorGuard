@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { type Address, type Hex, type LocalAccount, getAddress, isAddress, isHex, parseEther, parseGwei } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { decryptKeystore } from "./keystore.ts";
+import { Secret } from "./secret.ts";
 import { TASK_NAMES, type TaskName } from "./types.ts";
 
 export const KEEPER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -63,12 +64,30 @@ export interface Config {
   /** A market waiting this long for a settlement price is a warning instead of a note. */
   predictionStuckWarnSeconds: bigint;
 
+  /** A pledge is flushed once this much new money waits in it, floor and project shares together. */
+  pledgeMinWei: bigint;
+  /** ...and once the floor's share is at least this many times what the gas costs. Zero: any share. */
+  pledgeGasMultiple: bigint;
+
+  /** What a sweep has to leave after gas. */
+  sweepMinProfitWei: bigint;
+  /** Gas a sweep is expected to need, to know beforehand what it costs. */
+  sweepGas: bigint;
+  /** The only collections to sweep for. Empty: every collection with a bid. */
+  sweepCollections: Address[];
+  openseaApiKey: Secret | null;
+  openseaUrl: string;
+  /** OpenSea's name for this chain. Null when it has none the keeper knows. */
+  openseaChain: string | null;
+
   collections: Address[];
   expectedOwner: Address | null;
   /** Overrides for the randomness provider each consumer is expected to use. */
   expectedRandomness: Partial<Record<"vaultRaffle" | "games" | "ticketRaffle" | "lottery", Address>>;
   vrfWarnSeconds: bigint;
   budgetInBidsWarn: number;
+  /** A bid that has stood at its budget this long is a warning instead of a note. */
+  atBudgetWarnSeconds: bigint;
   lowBalanceWei: bigint;
 
   logFormat: "json" | "text" | "both";
@@ -83,13 +102,16 @@ export class ConfigError extends Error {
 
 type Env = Record<string, string | undefined>;
 
-const SECRET_KEYS = ["KEEPER_PRIVATE_KEY", "KEEPER_KEYSTORE_PASSWORD"] as const;
+const SECRET_KEYS = ["KEEPER_PRIVATE_KEY", "KEEPER_KEYSTORE_PASSWORD", "KEEPER_OPENSEA_API_KEY"] as const;
 
 /**
  * Where a key may be given in the clear, because nothing it can hold is worth anything: local chains, and
  * the public test networks Sepolia, Base Sepolia, Holesky, Hoodi, Arbitrum Sepolia and OP Sepolia.
  */
 const PLAIN_KEY_CHAINS: readonly number[] = [31337, 1337, 11155111, 84532, 17000, 560048, 421614, 11155420];
+
+/** Chain id -> OpenSea's name for it. For any other chain it can be set in the configuration. */
+const OPENSEA_CHAINS: Record<number, string | undefined> = { 1: "ethereum", 10: "optimism", 8453: "base", 42161: "arbitrum" };
 
 function bool(env: Env, key: string, fallback: boolean): boolean {
   const raw = env[key]?.trim().toLowerCase();
@@ -124,6 +146,34 @@ function address(env: Env, key: string): Address | null {
   if (!raw) return null;
   if (!isAddress(raw, { strict: false })) throw new ConfigError(`${key}: not an address`);
   return getAddress(raw);
+}
+
+/** A comma-separated list, each address once. */
+function addresses(env: Env, key: string): Address[] {
+  const list = (env[key] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((raw) => {
+      if (!isAddress(raw, { strict: false })) throw new ConfigError(`${key}: not an address: ${raw}`);
+      return getAddress(raw);
+    });
+  return [...new Set(list)];
+}
+
+/** The API key goes wherever this points, so it has to be an encrypted connection or this machine. */
+function apiUrl(env: Env, key: string, fallback: string): string {
+  const raw = env[key]?.trim() || fallback;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`${key}: not a URL`);
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
+    throw new ConfigError(`${key}: expected an https URL`);
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
 }
 
 function path(raw: string, base: string): string {
@@ -190,6 +240,14 @@ function loadAccount(env: Env, base: string, chainId: number): LocalAccount | nu
   }
 }
 
+function loadOpenSeaKey(env: Env): Secret | null {
+  const raw = env.KEEPER_OPENSEA_API_KEY?.trim();
+  if (!raw) return null;
+  // it is sent as an HTTP header; never echo the value, whatever is wrong with it
+  if (!/^[\x21-\x7e]+$/.test(raw)) throw new ConfigError("KEEPER_OPENSEA_API_KEY: expected letters, digits and signs without spaces");
+  return new Secret(raw);
+}
+
 /**
  * Build the configuration. `env` is not modified, except that with `scrub` the secrets are removed from
  * it as soon as they have been read, so that nothing later in the process can read or print them.
@@ -215,18 +273,20 @@ export function loadConfig(rawEnv: Env = process.env, options: { base?: string; 
       ? "no private key configured (KEEPER_KEYSTORE, or KEEPER_PRIVATE_KEY on a test network)"
       : "KEEPER_DRY_RUN is on";
 
+  // everything is on by default but the sweep, which buys on the open market
   const tasks = Object.fromEntries(
-    TASK_NAMES.map((task) => [task, bool(env, `KEEPER_TASK_${snake(task)}`, true)]),
+    TASK_NAMES.map((task) => [task, bool(env, `KEEPER_TASK_${snake(task)}`, task !== "sweep")]),
   ) as Record<TaskName, boolean>;
 
-  const collections = (env.KEEPER_COLLECTIONS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((raw) => {
-      if (!isAddress(raw, { strict: false })) throw new ConfigError("KEEPER_COLLECTIONS: not an address: " + raw);
-      return getAddress(raw);
-    });
+  const collections = addresses(env, "KEEPER_COLLECTIONS");
+
+  const openseaApiKey = loadOpenSeaKey(env);
+  const openseaChain = env.KEEPER_OPENSEA_CHAIN?.trim() || (OPENSEA_CHAINS[chainId] ?? null);
+  if (openseaChain !== null && !/^[a-z0-9_]+$/.test(openseaChain)) throw new ConfigError("KEEPER_OPENSEA_CHAIN: expected OpenSea's name for the chain, e.g. ethereum");
+  if (tasks.sweep && openseaApiKey === null) throw new ConfigError("KEEPER_TASK_SWEEP needs KEEPER_OPENSEA_API_KEY");
+  if (tasks.sweep && openseaChain === null) {
+    throw new ConfigError(`KEEPER_TASK_SWEEP: the keeper does not know OpenSea's name for chain ${chainId}; set KEEPER_OPENSEA_CHAIN if it has one`);
+  }
 
   const logFormat = (env.KEEPER_LOG_FORMAT?.trim() || "both") as Config["logFormat"];
   if (!["json", "text", "both"].includes(logFormat)) throw new ConfigError("KEEPER_LOG_FORMAT: json, text or both");
@@ -288,11 +348,22 @@ export function loadConfig(rawEnv: Env = process.env, options: { base?: string; 
 
     predictionStuckWarnSeconds: big(env, "KEEPER_PREDICTION_STUCK_WARN_SECONDS", 3_600n),
 
+    pledgeMinWei: amount(env, "KEEPER_PLEDGE_MIN_ETH", "0.01", parseEther),
+    pledgeGasMultiple: big(env, "KEEPER_PLEDGE_GAS_MULTIPLE", 10n),
+
+    sweepMinProfitWei: amount(env, "KEEPER_SWEEP_MIN_PROFIT_ETH", "0.005", parseEther),
+    sweepGas: big(env, "KEEPER_SWEEP_GAS", 800_000n),
+    sweepCollections: addresses(env, "KEEPER_SWEEP_COLLECTIONS"),
+    openseaApiKey,
+    openseaUrl: apiUrl(env, "KEEPER_OPENSEA_URL", "https://api.opensea.io"),
+    openseaChain,
+
     collections,
     expectedOwner: address(env, "KEEPER_EXPECTED_OWNER"),
     expectedRandomness,
     vrfWarnSeconds: big(env, "KEEPER_VRF_WARN_SECONDS", 600n),
     budgetInBidsWarn: int(env, "KEEPER_BUDGET_IN_BIDS_WARN", 3),
+    atBudgetWarnSeconds: big(env, "KEEPER_AT_BUDGET_WARN_SECONDS", 604_800n),
     lowBalanceWei: amount(env, "KEEPER_LOW_BALANCE_ETH", "0.02", parseEther),
 
     logFormat,
@@ -303,13 +374,14 @@ function snake(name: string): string {
   return name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
 }
 
-/** What may be printed about a configuration. The signer is reduced to its address. */
+/** What may be printed about a configuration. The signer is reduced to its address, a secret to whether it is set. */
 export function describeConfig(config: Config): Record<string, unknown> {
-  const { account, rpcUrl, ...rest } = config;
+  const { account, rpcUrl, openseaApiKey, ...rest } = config;
   return {
     ...rest,
     // an RPC URL often carries an API key in its path or query
     rpcUrl: redactUrl(rpcUrl),
+    openseaApiKey: openseaApiKey === null ? "not set" : "set",
     keeper: account?.address ?? null,
   };
 }

@@ -1,18 +1,23 @@
 // The sender with a scripted node behind it: what gets signed, when, and what never does.
-import { type Abi, type Hex, type PublicClient, type WalletClient, encodeErrorResult, parseAbi, parseGwei } from "viem";
+import { type Abi, type Address, type Hex, type PublicClient, type WalletClient, encodeErrorResult, isAddressEqual, parseAbi, parseEther, parseGwei } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi } from "vitest";
 import { Cache } from "../src/cache.ts";
 import { silentLogger } from "../src/logger.ts";
+import { SEAPORT, encodeBuy } from "../src/seaport.ts";
 import { Sender, type SenderConfig, bumpFees, chooseFees, fitsBudget } from "../src/sender.ts";
 import type { Action } from "../src/types.ts";
-import { A, ABIS, ADDRESSES } from "./helpers.ts";
+import { A, ABIS, ADDRESSES, ALL_TASKS, COLLECTION, sellOrder } from "./helpers.ts";
 
 // anvil's well-known development key #1
 const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 const errorsAbi = parseAbi(["error TooEarly(uint256 readyAt)", "error NotResolvable()"]) as Abi;
 
+const FACTORY = A(0xfac70);
+const PLEDGE = A(0x91ed6e);
+
 const config = (over: Partial<SenderConfig> = {}): SenderConfig => ({
+  tasks: { ...ALL_TASKS, sweep: false },
   dryRun: false,
   account,
   simulateFrom: account.address,
@@ -37,9 +42,11 @@ class NotFound extends Error {
 }
 
 /** A node that mines only the `mineAfter`-th transaction it is sent (none, if Infinity). */
-function node(options: { baseFee?: bigint | null; mineAfter?: number; status?: "success" | "reverted"; revert?: Hex | null; balance?: bigint; mined?: number; pending?: number } = {}) {
+function node(options: { baseFee?: bigint | null; mineAfter?: number; status?: "success" | "reverted"; revert?: Hex | null; balance?: bigint; mined?: number; pending?: number; pledges?: Address[] } = {}) {
   const sent: Record<string, unknown>[] = [];
   const client = {
+    // the only thing the sender reads from a contract: the factory's isPledge
+    readContract: vi.fn(async ({ args }: { address: Address; functionName: string; args: [Address] }) => (options.pledges ?? []).some((p) => isAddressEqual(p, args[0]))),
     call: vi.fn(async () => {
       if (options.revert) throw Object.assign(new Error("execution reverted"), { code: 3, data: options.revert });
       return { data: "0x" };
@@ -68,7 +75,7 @@ function node(options: { baseFee?: bigint | null; mineAfter?: number; status?: "
   return { client, wallet, sent };
 }
 
-function sender(n: ReturnType<typeof node>, cfg: SenderConfig = config(), wallet = true) {
+function sender(n: ReturnType<typeof node>, cfg: SenderConfig = config(), wallet = true, pledgeFactory: Address | null = FACTORY) {
   const cache = new Cache(null, 31337, "0x00");
   const s = new Sender({
     config: cfg,
@@ -76,6 +83,7 @@ function sender(n: ReturnType<typeof node>, cfg: SenderConfig = config(), wallet
     wallet: wallet ? (n.wallet as unknown as WalletClient) : null,
     abis: ABIS,
     addresses: ADDRESSES,
+    pledgeFactory,
     errorsAbi,
     cache,
     log: silentLogger,
@@ -316,6 +324,134 @@ describe("sender", () => {
     s.reset();
     expect(s.spentThisRun).toBe(0n);
     expect((await s.execute(resolve)).status).toBe("confirmed");
+  });
+
+  describe("pledges", () => {
+    const flush: Action = { task: "pledges", contract: "floorPledge", at: PLEDGE, functionName: "flush", args: [], reason: "test" };
+
+    it("asks the deployment's own factory about an address before sending it flush()", async () => {
+      const n = node({ pledges: [PLEDGE] });
+      const { s } = sender(n);
+      const result = await s.execute(flush);
+      expect(result.status).toBe("confirmed");
+      expect(n.client.readContract).toHaveBeenCalledTimes(1);
+      expect(n.client.readContract.mock.calls[0]![0]).toMatchObject({ address: FACTORY, functionName: "isPledge", args: [PLEDGE] });
+      expect(n.sent[0]).toMatchObject({ to: PLEDGE, data: "0x6b9f96ea", value: 0n });
+      // once per run is enough, and a new run asks again
+      await s.execute(flush);
+      expect(n.client.readContract).toHaveBeenCalledTimes(1);
+      s.reset();
+      await s.execute(flush);
+      expect(n.client.readContract).toHaveBeenCalledTimes(2);
+    });
+
+    it("sends nothing to an address the factory does not know, and does not even simulate it", async () => {
+      const n = node({ pledges: [A(1)] });
+      const result = await sender(n).s.execute(flush);
+      expect(result.status).toBe("failed");
+      expect(result.detail).toMatch(/not a pledge that this deployment's factory has confirmed/);
+      expect(n.client.call).not.toHaveBeenCalled();
+      expect(n.sent).toHaveLength(0);
+    });
+
+    it("forgets a pledge with the run it was confirmed in", async () => {
+      const known = [PLEDGE];
+      const n = node({ pledges: known });
+      const { s } = sender(n);
+      expect((await s.execute(flush)).status).toBe("confirmed");
+      s.reset();
+      known.length = 0; // the chain now says something else
+      expect((await s.execute(flush)).status).toBe("failed");
+      expect(n.sent).toHaveLength(1);
+    });
+
+    it("checks once more right before signing: what was confirmed for one run is not signed in the next", async () => {
+      const n = node({ pledges: [PLEDGE] });
+      const { s } = sender(n);
+      // a new run starts while the call is already past its first check
+      n.client.estimateGas.mockImplementationOnce(async () => {
+        s.reset();
+        return 100_000n;
+      });
+      const result = await s.execute(flush);
+      expect(result).toMatchObject({ status: "failed", detail: expect.stringMatching(/is not a keeper target/) });
+      expect(n.wallet.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing when there is no factory, or when it cannot be asked", async () => {
+      const none = node({ pledges: [PLEDGE] });
+      expect((await sender(none, config(), true, null).s.execute(flush)).status).toBe("failed");
+      const down = node({ pledges: [PLEDGE] });
+      down.client.readContract.mockRejectedValueOnce(new Error("fetch failed"));
+      const result = await sender(down).s.execute(flush);
+      expect(result.status).toBe("failed");
+      expect(result.detail).toMatch(/could not ask the factory/);
+      for (const n of [none, down]) {
+        expect(n.client.call).not.toHaveBeenCalled();
+        expect(n.sent).toHaveLength(0);
+      }
+    });
+
+    it("sends a confirmed pledge nothing but flush()", async () => {
+      const n = node({ pledges: [PLEDGE] });
+      const { s } = sender(n);
+      expect((await s.execute(flush)).status).toBe("confirmed");
+      for (const [functionName, args] of [
+        ["withdraw", [A(9)]],
+        ["setPledge", [0]],
+        ["rescueToken", [A(9)]],
+      ] as const) {
+        expect((await s.execute({ ...flush, functionName, args })).detail, functionName).toMatch(/not on the allowlist/);
+      }
+      expect(n.sent).toHaveLength(1);
+    });
+  });
+
+  describe("calls that have to be worth their gas", () => {
+    // 100,000 gas at 10 gwei base fee and 1 gwei tip
+    const cost = 100_000n * parseGwei("11");
+    const flush: Action = { task: "pledges", contract: "floorPledge", at: PLEDGE, functionName: "flush", args: [], reason: "test" };
+
+    it("sends from the asked multiple on, and waits below it without calling it a fault", async () => {
+      const enough = node({ pledges: [PLEDGE] });
+      expect((await sender(enough).s.execute({ ...flush, worth: { wei: 10n * cost, times: 10n } })).status).toBe("confirmed");
+      const short = node({ pledges: [PLEDGE] });
+      const result = await sender(short).s.execute({ ...flush, worth: { wei: 10n * cost - 1n, times: 10n } });
+      expect(result.status).toBe("waiting");
+      expect(result.detail).toMatch(/10 times its gas/);
+      expect(result.gasEstimate).toBe(100_000n);
+      expect(short.sent).toHaveLength(0);
+    });
+
+    it("says the same in dry-run, where it would not have been sent either", async () => {
+      const n = node({ pledges: [PLEDGE] });
+      const dry = sender(n, config({ dryRun: true, account: null }), false).s;
+      expect((await dry.execute({ ...flush, worth: { wei: cost - 1n, times: 1n } })).status).toBe("waiting");
+      expect((await dry.execute({ ...flush, worth: { wei: cost, times: 1n } })).status).toBe("dry-run");
+    });
+
+    it("counts the tip it would pay, not a higher one the node suggests", async () => {
+      const n = node({ pledges: [PLEDGE] });
+      n.client.estimateMaxPriorityFeePerGas.mockResolvedValue(parseGwei("50"));
+      expect(await sender(n).s.gasPrice()).toBe(parseGwei("12"));
+      expect(await sender(node({ baseFee: null })).s.gasPrice()).toBe(parseGwei("12"));
+    });
+  });
+
+  it("sends a sweep only while its task is on, through Seaport, and without ETH", async () => {
+    const purchase = { collection: COLLECTION, tokenId: 7n, market: SEAPORT, cost: parseEther("1"), data: encodeBuy(sellOrder(), ADDRESSES.floorSweeper) };
+    const sweep: Action = { task: "sweep", contract: "floorSweeper", functionName: "sweep", args: [purchase, 1n], reason: "test" };
+    const off = node();
+    expect((await sender(off).s.execute(sweep)).detail).toMatch(/opt-in/);
+    expect(off.sent).toHaveLength(0);
+
+    const on = node();
+    const { s } = sender(on, config({ tasks: { ...ALL_TASKS } }));
+    expect((await s.execute(sweep)).status).toBe("confirmed");
+    expect(on.sent[0]).toMatchObject({ to: ADDRESSES.floorSweeper, value: 0n });
+    const elsewhere = { ...sweep, args: [{ ...purchase, market: A(0xbad) }, 1n] };
+    expect((await s.execute(elsewhere)).detail).toMatch(/only buy through Seaport 1.6/);
+    expect(on.sent).toHaveLength(1);
   });
 });
 

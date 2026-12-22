@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
-    // the integration test drives one shared anvil instance; never run files in parallel
+    // the end-to-end tests both write deployments/31337.json, so they take turns
     fileParallelism: false,
     testTimeout: 20_000,
   },

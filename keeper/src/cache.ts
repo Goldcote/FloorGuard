@@ -18,6 +18,12 @@ export interface CacheData {
   openBets: string[];
   /** Collections that have had a bid configured. */
   collections: Address[];
+  /** Per collection, the block of the last sale into its bid. */
+  lastFillBlock: Record<string, string>;
+  /** Pledges the factory has created. It is asked again before the keeper sends one anything. */
+  pledges: Address[];
+  /** What the sweep leaves alone until when: collections, and single listings by their order hash. */
+  sweepPausedUntil: Record<string, string>;
   /** Per list, the lowest id that was not final at the last look. Ids below it never change again. */
   watermarks: Record<string, string>;
   spend: { day: string; wei: string };
@@ -40,6 +46,9 @@ function empty(chainId: number, fingerprint: string): CacheData {
     pointsAccounts: [],
     openBets: [],
     collections: [],
+    lastFillBlock: {},
+    pledges: [],
+    sweepPausedUntil: {},
     watermarks: {},
     spend: { day: "", wei: "0" },
     lastFlushAt: null,

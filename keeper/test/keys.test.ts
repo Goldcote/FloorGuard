@@ -1,14 +1,19 @@
-// What the keeper does with the one thing it must never give away: its private key.
+// What the keeper does with the two things it must never give away: its private key and the API key.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { ConfigError, loadConfig } from "../src/config.ts";
+import { ConfigError, describeConfig, loadConfig, mergeConfigFile } from "../src/config.ts";
 import { encryptKeystore } from "../src/keystore.ts";
+import { jsonSafe } from "../src/logger.ts";
+import { Secret } from "../src/secret.ts";
+import { A } from "./helpers.ts";
 
 // anvil's well-known development key #1 and its address
 const KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 const ADDRESS = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+const API_KEY = "0123456789abcdef0123456789abcdef";
 const on = (chainId: number, env: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
   KEEPER_RPC_URL: "http://127.0.0.1:8547",
   KEEPER_CHAIN_ID: String(chainId),
@@ -64,7 +69,7 @@ describe("a private key in the clear", () => {
 
 describe("the secrets in the environment", () => {
   it("are gone from it after start-up, also when start-up fails", () => {
-    const secrets = { KEEPER_PRIVATE_KEY: KEY, KEEPER_KEYSTORE_PASSWORD: "correct horse" };
+    const secrets = { KEEPER_PRIVATE_KEY: KEY, KEEPER_KEYSTORE_PASSWORD: "correct horse", KEEPER_OPENSEA_API_KEY: API_KEY };
     const good = on(31337, secrets);
     loadConfig(good, { scrub: true });
     const refused = on(1, secrets);
@@ -75,4 +80,86 @@ describe("the secrets in the environment", () => {
       for (const name of Object.keys(secrets)) expect(Object.hasOwn(env, name), name).toBe(false);
     }
   });
+
+  it("are refused in a config file, the API key like the others", () => {
+    const file = join(dir, "keeper.json");
+    for (const name of ["KEEPER_PRIVATE_KEY", "KEEPER_KEYSTORE_PASSWORD", "KEEPER_OPENSEA_API_KEY"]) {
+      writeFileSync(file, JSON.stringify({ [name]: API_KEY }));
+      expect(() => mergeConfigFile({ KEEPER_CONFIG: file }), name).toThrow(/must not be in a config file/);
+    }
+  });
+});
+
+describe("the OpenSea API key", () => {
+  const SWEEP = { KEEPER_TASK_SWEEP: "true", KEEPER_OPENSEA_API_KEY: API_KEY };
+
+  it("never shows, however the configuration is printed", () => {
+    const config = loadConfig(on(1, SWEEP));
+    expect(config.openseaApiKey!.reveal()).toBe(API_KEY);
+    const printed = [
+      JSON.stringify(config, jsonSafe),
+      JSON.stringify(describeConfig(config), jsonSafe),
+      inspect(config, { depth: 10, showHidden: true }),
+      `${config.openseaApiKey}`,
+      String([config.openseaApiKey]),
+      JSON.stringify({ ...config.openseaApiKey }),
+      inspect(new Error("x", { cause: config.openseaApiKey })),
+    ];
+    for (const text of printed) expect(text).not.toContain(API_KEY);
+    expect(describeConfig(config).openseaApiKey).toBe("set");
+    expect(describeConfig(loadConfig(on(1))).openseaApiKey).toBe("not set");
+    expect(JSON.stringify(new Secret("x"))).toBe('"(secret)"');
+  });
+
+  it("is needed for the sweep, and not echoed when it is malformed", () => {
+    expect(() => loadConfig(on(1, { KEEPER_TASK_SWEEP: "true" }))).toThrow(/needs KEEPER_OPENSEA_API_KEY/);
+    expect(loadConfig(on(1, SWEEP)).tasks.sweep).toBe(true);
+    // having a key is not asking for the sweep
+    expect(loadConfig(on(1, { KEEPER_OPENSEA_API_KEY: API_KEY })).tasks.sweep).toBe(false);
+    for (const bad of [`${API_KEY}\nx-other: 1`, `${API_KEY} ${API_KEY}`, `${API_KEY}é`]) {
+      let message = "";
+      try {
+        loadConfig(on(1, { ...SWEEP, KEEPER_OPENSEA_API_KEY: bad }));
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/KEEPER_OPENSEA_API_KEY/);
+      expect(message).not.toContain(API_KEY);
+    }
+  });
+
+  it("only goes to an encrypted address, or to this machine", () => {
+    const url = (raw: string) => loadConfig(on(1, { ...SWEEP, KEEPER_OPENSEA_URL: raw })).openseaUrl;
+    expect(loadConfig(on(1, SWEEP)).openseaUrl).toBe("https://api.opensea.io");
+    expect(url("https://proxy.example.org/opensea/")).toBe("https://proxy.example.org/opensea");
+    expect(url("http://127.0.0.1:9000")).toBe("http://127.0.0.1:9000");
+    for (const bad of ["http://api.opensea.io", "http://127.0.0.1.example.org", "ftp://127.0.0.1", "api.opensea.io", "//x"]) {
+      expect(() => url(bad), bad).toThrow(/KEEPER_OPENSEA_URL/);
+    }
+  });
+
+  it("goes with OpenSea's name for the chain, and the sweep does not start without one", () => {
+    const chain = (chainId: number, env = {}) => loadConfig(on(chainId, { ...SWEEP, ...env })).openseaChain;
+    expect([1, 10, 8453, 42161].map((id) => chain(id))).toEqual(["ethereum", "optimism", "base", "arbitrum"]);
+    expect(() => chain(31337)).toThrow(/OpenSea's name for chain 31337/);
+    expect(chain(31337, { KEEPER_OPENSEA_CHAIN: "ethereum" })).toBe("ethereum");
+    for (const bad of ["../x", "Ethereum", "a/b", "a b"]) expect(() => chain(1, { KEEPER_OPENSEA_CHAIN: bad }), bad).toThrow(/KEEPER_OPENSEA_CHAIN/);
+    // without the sweep, none of this is asked for
+    expect(loadConfig(on(31337)).openseaChain).toBeNull();
+  });
+});
+
+it("the new settings have the documented defaults", () => {
+  expect(loadConfig(on(1))).toMatchObject({
+    pledgeMinWei: 10n ** 16n,
+    pledgeGasMultiple: 10n,
+    sweepMinProfitWei: 5n * 10n ** 15n,
+    sweepGas: 800_000n,
+    sweepCollections: [],
+    atBudgetWarnSeconds: 604_800n,
+  });
+  const set = loadConfig(on(1, { KEEPER_PLEDGE_MIN_ETH: "0.5", KEEPER_PLEDGE_GAS_MULTIPLE: "0", KEEPER_SWEEP_MIN_PROFIT_ETH: "0", KEEPER_SWEEP_COLLECTIONS: `${A(1)}, ${A(2)},${A(1)}` }));
+  expect(set).toMatchObject({ pledgeMinWei: 5n * 10n ** 17n, pledgeGasMultiple: 0n, sweepMinProfitWei: 0n });
+  // the same collection twice would mean two sweeps in one pass
+  expect(set.sweepCollections).toEqual([A(1), A(2)]);
 });
