@@ -64,7 +64,7 @@ export interface CollectionInput extends Climb {
   currentBid: bigint;
   stepDownBps: bigint;
   active: boolean;
-  /** Paused with `lowerBid`: nobody but the protocol owner can let the bid run again. */
+  /** Stopped with `pauseBid`: nobody but the protocol owner can let the bid run again. */
   onHold: boolean;
   fillable: boolean;
   /** When the last token was sold into the bid. Null: none has been. */
@@ -146,7 +146,7 @@ export function assessCollection(f: CollectionFigures, budgetInBidsWarn: number,
   const out: Finding[] = [];
   const data = { collection: f.collection };
   if (f.onHold) {
-    out.push(warn("bid_on_hold", `${f.collection}: the floor bid is on hold: it was paused with lowerBid, and only the protocol owner can let it run again`, data));
+    out.push(warn("bid_on_hold", `${f.collection}: the floor bid is on hold: it was stopped with pauseBid, and only the protocol owner can let it run again`, data));
     return out;
   }
   if (!f.active) {

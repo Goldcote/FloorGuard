@@ -230,8 +230,7 @@ describe.skipIf(!hasFoundry)("keeper against anvil, on a core deployment", () =>
 
     it("stops while the bid is on hold, which the monitor warns about", async () => {
       opensea.list(nft, "test-tiles", [await list(15n, "0.1")], (order) => basicAnswer(order, CHAIN_ID));
-      const { basePrice, maxPrice } = await struct<{ basePrice: bigint; maxPrice: bigint }>(d.buybackEngine, "BuybackEngine", "bids", [nft]);
-      await send("owner", d.buybackEngine, "BuybackEngine", "lowerBid", [nft, basePrice, maxPrice, false]);
+      await send("owner", d.buybackEngine, "BuybackEngine", "pauseBid", [nft]);
       expect(calls(await sweep())).toEqual([]);
       const { report } = await keeper(only("monitor"));
       expect(codes(report)).toEqual(["warn:bid_on_hold"]);
