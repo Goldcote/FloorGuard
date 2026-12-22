@@ -1,4 +1,4 @@
-// Builds out/FloorGuard-v1-design-paper.docx from content.mjs: native Word
+// Builds out/FloorGuard-v1.1-design-paper.docx from content.mjs: native Word
 // text, headings, tables and lists, with the PDF's artwork as images.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -26,7 +26,7 @@ const PX = Math.round(W / 15); // content width in px at 96 dpi
 const COL = { ink: '18232A', head: '0B1216', muted: '5A6B72', accent: '0B8F6B', mint: '3DE8B4', dark: '0E171C', night: '0A1014', rule: 'E2E8E7', zebra: 'F6F9F8' };
 const HF = 'Arial';
 const BF = 'Georgia';
-const MF = 'Consolas';
+const MF = 'Courier New';
 
 const pad = (n) => String(n).padStart(2, '0');
 const img = (f) => readFileSync(join(A, f));
@@ -54,8 +54,9 @@ const none = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
 const noBorders = { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none };
 const line = (c = COL.rule, s = 4) => ({ style: BorderStyle.SINGLE, size: s, color: c });
 
-function cell(children, { w, fill, borders, margins, vAlign } = {}) {
+function cell(children, { w, fill, borders, margins, vAlign, span } = {}) {
   return new TableCell({
+    columnSpan: span,
     width: { size: w, type: WidthType.DXA },
     shading: fill ? { type: ShadingType.CLEAR, fill, color: 'auto' } : undefined,
     borders,
@@ -71,7 +72,8 @@ function table(b) {
   const cb = { top: line(), bottom: line(), left: line(COL.rule), right: line(COL.rule) };
   const head = new TableRow({
     tableHeader: true,
-    children: b.head.map((h, i) => cell([new Paragraph({ children: runs(h.toUpperCase(), { font: HF, size: 15, bold: true, color: 'E8F0F0', noCodeShade: true }) })], { w: widths[i], fill: COL.dark, borders: { ...cb, top: line(COL.dark), left: line(COL.dark), right: line(COL.dark) }, margins: { top: 110, bottom: 110, left: 140, right: 140 } })),
+    cantSplit: true,
+    children: b.head.map((h, i) => cell([new Paragraph({ keepNext: true, children: runs(h.toUpperCase(), { font: HF, size: 15, bold: true, color: 'E8F0F0', noCodeShade: true }) })], { w: widths[i], fill: COL.dark, borders: { ...cb, top: line(COL.dark), left: line(COL.dark), right: line(COL.dark) }, margins: { top: 110, bottom: 110, left: 140, right: 140 } })),
   });
   const pad_ = b.compact ? 60 : 90;
   const rows = b.rows.map((r, ri) =>
@@ -97,10 +99,10 @@ function boxed(children, { fill, left, border = COL.rule }) {
   ];
 }
 
-function figure(file, w, h, caption, label) {
+function figure(file, w, h, caption, label, alt = caption) {
   const width = PX, height = Math.round((PX * h) / w);
   return [
-    new Paragraph({ keepNext: true, alignment: AlignmentType.CENTER, spacing: { before: 120, after: 80 }, children: [new ImageRun({ type: file.endsWith('.png') ? 'png' : 'jpg', data: img(file), transformation: { width, height }, altText: { title: label, description: caption.replace(/[*`]/g, ''), name: label } })] }),
+    new Paragraph({ keepNext: true, alignment: AlignmentType.CENTER, spacing: { before: 120, after: 80 }, children: [new ImageRun({ type: file.endsWith('.png') ? 'png' : 'jpg', data: img(file), transformation: { width, height }, altText: { title: label, description: alt.replace(/[*`]/g, ''), name: label } })] }),
     new Paragraph({ spacing: { after: 240 }, children: [new TextRun({ text: label.toUpperCase() + '   ', font: HF, size: 14, bold: true, color: COL.accent }), ...runs(caption, { font: HF, size: 15, color: COL.muted })] }),
   ];
 }
@@ -121,8 +123,10 @@ function fullPage(file, title) {
   });
 }
 
+// A section without a footer of its own shows the one before it, so the full pages get an empty one.
 const fullSection = (file, title) => ({
   properties: { page: { size: PAGE, margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 } } },
+  footers: { default: new Footer({ children: [new Paragraph({ children: [] })] }) },
   children: [fullPage(file, title)],
 });
 
@@ -132,7 +136,7 @@ const footer = new Footer({
       tabStops: [{ type: TabStopType.RIGHT, position: W }],
       border: { top: { style: BorderStyle.SINGLE, size: 4, color: COL.rule, space: 6 } },
       children: [
-        new TextRun({ text: 'FloorGuard v1  ·  Design paper', font: HF, size: 14, color: '8A9AA0', bold: true }),
+        new TextRun({ text: `${META.title}  ·  Design paper`, font: HF, size: 14, color: '8A9AA0', bold: true }),
         new TextRun({ children: ['\t', PageNumber.CURRENT], font: HF, size: 16, color: COL.accent, bold: true }),
       ],
     }),
@@ -163,7 +167,7 @@ function cards(b) {
     const slice = b.items.slice(i, i + cols);
     rows.push(new TableRow({
       cantSplit: true,
-      children: widths.map((cw, k) => {
+      children: (cols === 2 && slice.length === 1 ? [W] : widths).map((cw, k, all) => {
         const it = slice[k];
         if (!it) return cell([new Paragraph({ children: [] })], { w: cw, borders: { top: none, bottom: none, left: none, right: none } });
         const [t, s] = it;
@@ -171,7 +175,7 @@ function cards(b) {
         if (b.numbered) kids.push(new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text: pad(i + k + 1), font: HF, size: 30, color: COL.accent })] }));
         kids.push(new Paragraph({ spacing: { after: 60 }, children: runs(t, { font: HF, size: 19, bold: true, color: COL.head }) }));
         kids.push(new Paragraph({ spacing: { after: 40, line: 264 }, children: runs(s, { size: 17, color: '33444B' }) }));
-        return cell(kids, { w: cw, fill: 'FAFCFB', borders: { top: line('FFFFFF', 18), bottom: line('FFFFFF', 18), left: line('FFFFFF', 18), right: line('FFFFFF', 18) }, margins: { top: 160, bottom: 140, left: 180, right: 180 } });
+        return cell(kids, { w: cw, span: all.length < cols ? cols : undefined, fill: 'FAFCFB', borders: { top: line('FFFFFF', 18), bottom: line('FFFFFF', 18), left: line('FFFFFF', 18), right: line('FFFFFF', 18) }, margins: { top: 160, bottom: 140, left: 180, right: 180 } });
       }),
     }));
   }
@@ -226,7 +230,7 @@ function renderBlocks() {
         fig++;
         const svg = FIGURES[b.id]();
         const [, w, h] = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
-        cur.push(...figure(`fig-${b.id}.png`, +w, +h, b.caption, `Figure ${fig}`));
+        cur.push(...figure(`fig-${b.id}.png`, +w, +h, b.caption, `Figure ${fig}`, b.alt));
         break;
       }
       case 'shot':
@@ -258,7 +262,7 @@ function renderBlocks() {
 
 function frontMatter() {
   const c = [];
-  c.push(new Paragraph({ spacing: { after: 80 }, children: [new TextRun({ text: 'FLOORGUARD V1 · DESIGN PAPER', font: HF, size: 15, bold: true, color: COL.accent, characterSpacing: 60 })] }));
+  c.push(new Paragraph({ spacing: { after: 80 }, children: [new TextRun({ text: META.kicker.toUpperCase(), font: HF, size: 15, bold: true, color: COL.accent, characterSpacing: 60 })] }));
   c.push(new Paragraph({ heading: HeadingLevel.TITLE, children: [new TextRun(META.title)] }));
   c.push(new Paragraph({ spacing: { after: 200 }, children: [new TextRun({ text: META.subtitle, font: HF, size: 26, color: '33444B' })] }));
   c.push(P(META.intro, { size: 18, color: COL.muted, after: 240 }));
@@ -276,7 +280,7 @@ function frontMatter() {
 
 const doc = new Document({
   creator: 'FloorGuard contributors',
-  title: 'FloorGuard v1: Design paper',
+  title: `${META.title}: Design paper`,
   description: META.subtitle,
   styles: {
     default: { document: { run: { font: BF, size: 20, color: COL.ink }, paragraph: { spacing: { line: 300 } } } },
@@ -292,9 +296,9 @@ const doc = new Document({
       { reference: 'nums', levels: [{ level: 0, format: LevelFormat.DECIMAL, text: '%1', alignment: AlignmentType.LEFT, style: { run: { font: HF, bold: true, color: COL.accent }, paragraph: { indent: { left: 400, hanging: 300 } } } }] },
     ],
   },
-  sections: [fullSection('page-cover.jpg', 'FloorGuard v1 cover'), frontMatter(), ...renderBlocks(), fullSection('page-back.jpg', 'Build it with us')],
+  sections: [fullSection('page-cover.jpg', `${META.title} cover`), frontMatter(), ...renderBlocks(), fullSection('page-back.jpg', 'Build it with us')],
 });
 
-const out = join(OUT, 'FloorGuard-v1-design-paper.docx');
+const out = join(OUT, 'FloorGuard-v1.1-design-paper.docx');
 writeFileSync(out, await Packer.toBuffer(doc));
 console.log(out);

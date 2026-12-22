@@ -74,18 +74,18 @@ export function coverHtml() {
   ${coverArt(A4.w, A4.h)}
   <div style="position:absolute;left:64px;top:56px;right:64px;display:flex;align-items:center;justify-content:space-between">
     <div style="display:flex;align-items:center;gap:12px;font-size:22px;font-weight:700;letter-spacing:-.2px">${logo(28)}<span>Floor<span style="color:${C.mint}">Guard</span></span></div>
-    <div style="font-size:11px;letter-spacing:3px;color:${C.muted};font-weight:600">DESIGN PAPER · V1</div>
+    <div style="font-size:11px;letter-spacing:3px;color:${C.muted};font-weight:600">DESIGN PAPER · V1.1</div>
   </div>
   <div style="position:absolute;left:64px;top:210px;right:64px">
-    <div style="font-size:12px;letter-spacing:4px;color:${C.mint};font-weight:600">OCTOBER 2026</div>
-    <div style="font-size:96px;line-height:.98;font-weight:700;letter-spacing:-3.5px;margin-top:22px;color:#F4F8F7">Fees that<br><span style="color:${C.mint}">buy the floor.</span></div>
-    <div style="font-size:22px;line-height:1.35;color:#C4D3D6;margin-top:34px;max-width:560px;font-weight:400">${META.subtitle.replace(', and ', ',<br>and ')}</div>
+    <div style="font-size:12px;letter-spacing:4px;color:${C.mint};font-weight:600">${META.edition.toUpperCase()}</div>
+    <div style="font-size:92px;line-height:.98;font-weight:700;letter-spacing:-3.6px;margin-top:22px;color:#F4F8F7">${META.headline[0]}<br><span style="color:${C.mint}">${META.headline[1]}</span></div>
+    <div style="font-size:22px;line-height:1.35;color:#C4D3D6;margin-top:34px;max-width:560px;font-weight:400">${META.subtitle}</div>
   </div>
   <div style="position:absolute;left:64px;right:64px;bottom:58px;display:flex;justify-content:space-between;align-items:flex-end">
     <div style="display:flex;gap:8px;flex-wrap:wrap;max-width:430px">
-      ${['Unaudited prototype', 'No token today', 'Not deployed', 'MIT licensed'].map((s) => `<span style="font-size:11px;font-weight:600;letter-spacing:1px;padding:7px 12px;border-radius:999px;border:1px solid rgba(61,232,180,.45);color:#D9F7EE;background:rgba(10,16,20,.55)">${s}</span>`).join('')}
+      ${['Unaudited prototype', 'No public network yet', 'No token today', 'MIT licensed'].map((s) => `<span style="font-size:11px;font-weight:600;letter-spacing:1px;padding:7px 12px;border-radius:999px;border:1px solid rgba(61,232,180,.45);color:#D9F7EE;background:rgba(10,16,20,.55)">${s}</span>`).join('')}
     </div>
-    <div style="text-align:right;font-size:12px;color:${C.muted};line-height:1.6">github.com/Goldcote/FloorGuard<br><span style="color:${C.dim}">FloorGuard v1</span></div>
+    <div style="text-align:right;font-size:12px;color:${C.muted};line-height:1.6">github.com/Goldcote/FloorGuard<br><span style="color:${C.dim}">${META.title}</span></div>
   </div>
 </div>`;
 }
@@ -104,7 +104,7 @@ export function partHtml(i) {
     <radialGradient id="pr${i}" cx="85%" cy="8%" r="80%"><stop offset="0" stop-color="${C.mint}" stop-opacity=".16"/><stop offset="1" stop-color="${C.mint}" stop-opacity="0"/></radialGradient></defs>
     <rect width="794" height="1123" fill="url(#pg${i})"/><rect width="794" height="1123" fill="url(#pr${i})"/>
   </svg>
-  <div style="position:absolute;left:64px;top:56px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700;color:${C.muted}">${logo(18, C.muted)} FloorGuard v1</div>
+  <div style="position:absolute;left:64px;top:56px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700;color:${C.muted}">${logo(18, C.muted)} ${META.title}</div>
   <div style="position:absolute;left:52px;top:120px;font-size:360px;line-height:1;font-weight:700;letter-spacing:-14px;background:linear-gradient(180deg,${C.mint} 0%,rgba(61,232,180,.55) 45%,rgba(61,232,180,0) 92%);-webkit-background-clip:text;background-clip:text;color:transparent">${p.n}</div>
   <div style="position:absolute;left:64px;right:64px;top:560px">
     <div style="font-size:12px;letter-spacing:4px;color:${C.mint};font-weight:600">PART ${p.n}</div>
@@ -124,12 +124,12 @@ export function backHtml() {
   <div style="position:absolute;left:64px;right:64px;top:120px">
     ${logo(54)}
     <div style="font-size:60px;font-weight:700;letter-spacing:-2px;line-height:1.02;margin-top:36px">Build it<br><span style="color:${C.mint}">with us.</span></div>
-    <div style="font-size:19px;color:#C4D3D6;line-height:1.5;margin-top:26px;max-width:540px">FloorGuard is MIT-licensed and built in the open. Security reviewers, mechanism designers, front-end and operations people, lawyers and NFT communities: start with the README, run the tests, and open an issue.</div>
+    <div style="font-size:19px;color:#C4D3D6;line-height:1.5;margin-top:26px;max-width:540px">FloorGuard is MIT-licensed and built in the open. We are looking for a collection that wants to go first, for people who try to break the core, and for people who use the app and say what confuses them.</div>
     <div style="margin-top:34px;display:inline-block;padding:14px 22px;border-radius:12px;border:1px solid ${C.mint};font-size:20px;font-weight:600;color:${C.mint}">github.com/Goldcote/FloorGuard</div>
     <div style="margin-top:18px;font-size:14px;color:${C.muted}">Report vulnerabilities privately, as described in SECURITY.md.</div>
   </div>
   <div style="position:absolute;left:64px;right:64px;bottom:60px;font-size:11.5px;line-height:1.6;color:${C.muted};border-top:1px solid ${C.line};padding-top:18px">
-    Unaudited experimental software. Nothing is deployed to a public network. There is no token today and nothing to buy; this paper is not an offer or a solicitation and presents no returns. Games, the lottery and paid raffles are regulated or prohibited in many places. Screenshots show the web app’s demo mode, with simulated data and play money.
+    Unaudited experimental software. No public network runs it yet. There is no token today and nothing to buy; this paper is not an offer or a solicitation and presents no returns. Games, the lottery and paid raffles are regulated or prohibited in many places. Screenshots show the web app’s demo mode, with simulated data and play money.
   </div>
 </div>`;
 }

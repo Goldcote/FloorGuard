@@ -1,4 +1,4 @@
-// Builds out/FloorGuard-v1-design-paper.pdf from content.mjs.
+// Builds out/FloorGuard-v1.1-design-paper.pdf from content.mjs.
 // Two passes: the first finds the page each section lands on, the second writes
 // those numbers into the contents.
 import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -56,7 +56,7 @@ function contents(pages) {
 
 function frontMatter(pages) {
   return `<section class="front">
-  <div class="kicker">FLOORGUARD V1 · DESIGN PAPER</div>
+  <div class="kicker">${META.kicker.toUpperCase()}</div>
   <h1 class="front-title">${META.title}</h1>
   <p class="front-sub">${META.subtitle}</p>
   <p class="front-intro">${md(META.intro)}</p>
@@ -90,7 +90,7 @@ function renderBlocks() {
       case 'stats': h += `<div class="stats">${b.items.map(([n, s]) => `<div class="stat"><div class="stat-n">${n}</div><div class="stat-s">${s}</div></div>`).join('')}</div>`; break;
       case 'formula': h += `<pre class="formula">${b.lines.map(esc).join('\n')}</pre>`; break;
       case 'cards':
-        h += `<div class="cards c${b.cols}">${b.items.map(([t, s], k) => `<div class="card">${b.numbered ? `<div class="card-n">${k + 1}</div>` : ''}<div class="card-t">${md(t)}</div><div class="card-s">${md(s)}</div></div>`).join('')}</div>`;
+        h += `<div class="cards c${b.cols}">${b.items.map(([t, s], k) => `<div class="card"><div class="card-t">${b.numbered ? `<span class="card-n">${k + 1}</span>` : ''}<span>${md(t)}</span></div><div class="card-s">${md(s)}</div></div>`).join('')}</div>`;
         break;
       case 'table': {
         const cols = b.widths.map((w) => `<col style="width:${(w * 100).toFixed(1)}%">`).join('');
@@ -99,7 +99,7 @@ function renderBlocks() {
       }
       case 'fig':
         fig++;
-        h += `<figure class="fig"><div class="figart">${FIGURES[b.id]()}</div><figcaption><span>Figure ${fig}</span>${md(b.caption)}</figcaption></figure>`;
+        h += `<figure class="fig"><div class="figart" role="img" aria-label="${esc(b.alt).replace(/"/g, '&quot;')}">${FIGURES[b.id]()}</div><figcaption><span>Figure ${fig}</span>${md(b.caption)}</figcaption></figure>`;
         break;
       case 'shot':
         shot++;
@@ -124,7 +124,7 @@ function renderBlocks() {
 const CSS = `
 ${fontFace}
 @page { size: A4; margin: 20mm 19mm 22mm 19mm;
-  @bottom-left { content: "FloorGuard v1  ·  Design paper"; font: 600 7.5pt 'Space Grotesk', sans-serif; color: #8A9AA0; letter-spacing: .6pt; }
+  @bottom-left { content: "${META.title}  ·  Design paper"; font: 600 7.5pt 'Space Grotesk', sans-serif; color: #8A9AA0; letter-spacing: .6pt; }
   @bottom-right { content: counter(page); font: 700 8pt 'Space Grotesk', sans-serif; color: #0B8F6B; }
 }
 @page full { margin: 0; @bottom-left { content: none } @bottom-right { content: none } }
@@ -168,7 +168,7 @@ h1, h2, .lead, blockquote, .card-t, th, figcaption, .stat, .toc, .status-h, .cal
 .sec-sub { font: 500 11pt 'Space Grotesk', sans-serif; color: var(--muted); margin-top: 3pt; }
 h2 { font-size: 12.5pt; letter-spacing: -.2pt; margin: 16pt 0 5pt; color: #0B1216; break-after: avoid; }
 p { margin: 0 0 7.5pt; text-align: left; }
-.lead { hyphens: manual; font-size: 12pt; line-height: 1.5; color: #22323A; text-align: left; margin-bottom: 10pt; font-weight: 400; }
+.lead { break-inside: avoid; hyphens: manual; font-size: 12pt; line-height: 1.5; color: #22323A; text-align: left; margin-bottom: 10pt; font-weight: 400; }
 .lead strong { font-weight: 700; }
 .list { margin: 4pt 0 10pt; padding: 0; list-style: none; }
 .list li { position: relative; padding-left: 15pt; margin: 0 0 5pt; text-align: left; }
@@ -186,9 +186,10 @@ blockquote { margin: 12pt 0 14pt; padding: 12pt 16pt 12pt 18pt; font-size: 13.5p
 .cards { display: flex; flex-wrap: wrap; gap: 8pt; margin: 8pt 0 12pt; }
 .cards.c2 .card { width: calc((100% - 8pt) / 2); }
 .cards.c3 .card { width: calc((100% - 16pt) / 3); }
+.cards.c2 .card:last-child:nth-child(odd) { width: 100%; }
 .card { border: 1px solid var(--rule); border-radius: 9pt; padding: 8pt 10pt 7pt; background: linear-gradient(180deg,#FAFCFB,#fff); break-inside: avoid; position: relative; }
-.card-n { font: 700 8pt 'Space Grotesk', sans-serif; width: 16pt; height: 16pt; border-radius: 50%; background: #0E171C; color: var(--mint); display: flex; align-items: center; justify-content: center; margin-bottom: 4pt; }
-.card-t { font-weight: 700; font-size: 10pt; line-height: 1.25; color: #0B1216; margin-bottom: 4pt; }
+.card-n { font: 700 8pt 'Space Grotesk', sans-serif; flex: 0 0 15pt; height: 15pt; border-radius: 50%; background: #0E171C; color: var(--mint); display: flex; align-items: center; justify-content: center; margin-top: -1pt; }
+.card-t { display: flex; gap: 6pt; font-weight: 700; font-size: 10pt; line-height: 1.25; color: #0B1216; margin-bottom: 4pt; }
 .card-s { font-size: 8.4pt; line-height: 1.4; color: #33444B; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 8pt 0 12pt; font: 400 8.5pt/1.4 'Space Grotesk', sans-serif; color: #22323A; break-inside: auto; border-radius: 9pt; overflow: hidden; border: 1px solid var(--rule); }
 thead { display: table-header-group; }
@@ -229,7 +230,7 @@ figcaption .demo { color: #8A9AA0; }
 `;
 
 function html(pages) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FloorGuard v1: Design paper</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${META.title}: Design paper</title>
 <meta name="author" content="FloorGuard contributors"><meta name="description" content="${META.subtitle}">
 <style>${CSS}</style></head><body>
 <div class="fullpage" style="break-before:auto">${coverHtml()}</div>
@@ -256,7 +257,7 @@ function findPages(pdf) {
 }
 
 const file = join(BUILD, 'paper.html');
-const pdf = join(OUT, 'FloorGuard-v1-design-paper.pdf');
+const pdf = join(OUT, 'FloorGuard-v1.1-design-paper.pdf');
 writeFileSync(file, html({}));
 printPdf(file, pdf);
 const { found } = findPages(pdf);
