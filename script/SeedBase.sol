@@ -114,6 +114,7 @@ abstract contract SeedBase is Script {
             // token 10 is raffled: 0.05 a ticket, 5 to 40 tickets, for three days
             TicketRaffle ticketRaffle = TicketRaffle(module);
             ticketRaffle.setCollectionSupport(address(nft), true);
+            if (unit < 1 ether) ticketRaffle.setParams(ticketRaffle.feeBps(), unit / 20);
             nft.setApprovalForAll(module, true);
             uint256 raffleId = ticketRaffle.create(address(nft), 10, uint128(unit / 20), 5, 40, 3 days);
             ticketRaffle.buy{value: unit / 10}(raffleId, 2);
@@ -130,6 +131,7 @@ abstract contract SeedBase is Script {
         if (module != address(0)) {
             // a weekly lottery at 0.01 a ticket, with a few tickets already sold
             Lottery lottery = Lottery(module);
+            if (unit < 1 ether) lottery.setParams(lottery.feeBps(), unit / 20); // the pot below which it refunds
             lottery.setConfig(address(nft), uint128(unit / 100), 7 days, true);
             lottery.buy{value: unit / 20}(address(nft), 5);
         }

@@ -483,14 +483,27 @@ abstract contract DeploymentBase is Script {
             } else {
                 console2.log("    in LINK: its balance is shown at vrf.chain.link");
             }
-            bool added;
-            for (uint256 i; i < consumers.length; ++i) {
-                if (consumers[i] == d.vaultRandomness) added = true;
+            address[5] memory adapters = [
+                d.vaultRandomness,
+                d.randomness,
+                d.gamesRandomness,
+                d.ticketRaffleRandomness,
+                d.lotteryRandomness
+            ];
+            for (uint256 i; i < adapters.length; ++i) {
+                if (adapters[i] == address(0) || _isAmong(consumers, adapters[i])) continue;
+                console2.log("    NO DRAW YET: its owner still has to add the consumer", adapters[i]);
             }
-            if (!added) console2.log("    NO DRAW YET: its owner still has to add the consumer", address(a));
         } catch {
             console2.log("    WHICH DOES NOT EXIST: there will be no draws");
         }
+    }
+
+    function _isAmong(address[] memory list, address who) private pure returns (bool) {
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i] == who) return true;
+        }
+        return false;
     }
 
     /// @notice Permissions that a look at the contracts' state cannot show, because they can be given to any
