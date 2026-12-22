@@ -29,6 +29,7 @@ const PAGES: Record<RoutePath, Page> = {
   "/": page(() => import("./landing/Landing"), "Landing"),
   "/check": page(() => import("./tabs/Check"), "Check"),
   "/pledge": page(() => import("./tabs/Pledge"), "Pledge"),
+  "/royalties": page(() => import("./tabs/Royalties"), "Royalties"),
   "/app": page(() => import("./tabs/Overview"), "Overview"),
   "/trade/marketplace": page(() => import("./tabs/Marketplace"), "Marketplace"),
   "/trade/floor-bid": page(() => import("./tabs/FloorBid"), "FloorBid"),

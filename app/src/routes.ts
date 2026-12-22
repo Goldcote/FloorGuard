@@ -10,6 +10,7 @@ export const ROUTES = [
   // `offChain`: the page reads no chain, so it opens whatever chain or wallet is selected.
   { path: "/check", group: "Pledge", label: "Floor check", needsCollection: false, ownHead: true, offChain: true },
   { path: "/pledge", group: "Pledge", label: "Take the pledge", needsCollection: true, ownHead: true, needs: "floorPledgeFactory" },
+  { path: "/royalties", group: "Pledge", label: "Royalty report", needsCollection: false, ownHead: true, offChain: true },
   { path: "/app", group: "Overview", label: "Overview", needsCollection: true, ownHead: true },
   { path: "/trade/floor-bid", group: "Trade", label: "Floor bid", needsCollection: true, ownHead: true },
   { path: "/trade/marketplace", group: "Trade", label: "Marketplace", needsCollection: true, ownHead: true, needs: "marketplace" },

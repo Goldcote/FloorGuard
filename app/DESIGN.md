@@ -21,7 +21,8 @@ buy the floor": it says where the money comes from and what it does, and nothing
 
 ## Structure
 
-- `#/` landing (outward-facing) · Pledge (`#/check`, the floor check, and `#/pledge`) · `#/app`
+- `#/` landing (outward-facing) · Pledge (`#/check`, the floor check, `#/pledge`, and `#/royalties`,
+  the royalty report) · `#/app`
   overview dashboard · Trade (the floor bid first) · Vault · Play (with "The house") · Fairness.
 - A deployment may hold only the core. A route's `needs` names the contract behind it; where that
   contract is the zero address the page is not offered and nothing on other pages speaks of it.
@@ -81,6 +82,8 @@ contracts' numbers.
 | `Flywheel.tsx` | The system diagram (SVG), three layouts: `wide` (landing), `strip` (overview), `tall` (phones). `emit(flow)` sends one particle. |
 | `HeroScene.tsx` | The landing's demo strip (canvas): floor line as horizon, the demo vault's holdings on it, the demo bid rising. |
 | `floorCheck.tsx` | The floor check's parts, shared by its page and the landing: the search box, the share slider, thirteen weeks of royalties as bars split into the pledged part and the rest. Real past sales (`src/lib/royalties.ts`). |
+| `clusters.ts` | Pure: circles packed close together (area = ETH traded), and a name broken into lines inside its circle. Tested in `test/clusters.test.ts`; `scripts/share.ts` draws the report's link picture from it. |
+| `royaltyReport.tsx` | The royalty report's two pictures: every collection as a circle, in three groups by how often its creators are paid, and a dot for each contract that turned an unknown one away. |
 | `charts.tsx` | `BidChart`, `AuctionChart` (log scale: each halving is one equal step), `HouseChart` (steps per event), `bidState`. |
 | `parts.tsx` | `TokenTile` (a placeholder pattern from the token id; no artwork is loaded), `TimeLockDial`, `DrawDial`, `PriceLockGauge`, `SplitBar`, `StatePlate`. |
 | `FairnessWalk.tsx` | Request → proof → roll → payout, operated with a sample number from the browser. |

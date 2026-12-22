@@ -4,9 +4,9 @@
 //   npm run site -- https://goldcote.github.io/FloorGuard/ --demo   the demo alone, for GitHub Pages
 //   npm run site -- https://app.example.org/                        a live build, for a host of its own
 //
-// dist/ then holds the app; /c/<collection>/ with a picture for every collection of the floor check, so
-// that a shared link shows its numbers; and, for a live build, the `_headers` file with the security
-// headers (Cloudflare Pages and Netlify read it). It ends with the publish checklist, and exits 1 if
+// dist/ then holds the app; /royalties/ for the royalty report and /c/<collection>/ for every collection
+// of the floor check, each with a picture, so that a shared link shows its numbers; and, for a live
+// build, the `_headers` file with the security headers (Cloudflare Pages and Netlify read it). It ends with the publish checklist, and exits 1 if
 // anything in it fails. The pictures are taken with Chrome (CHROME_PATH if it is somewhere unusual).
 // Nothing is uploaded.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -18,7 +18,7 @@ import { base, baseSepolia, mainnet, sepolia } from "viem/chains";
 import { liveChains, publicChains } from "../src/chains.ts";
 import { deployments } from "../src/generated/addresses.ts";
 import type { RoyaltyData } from "../src/lib/royalties.ts";
-import { CARD_SIZE, cardOf, collectionPicture, frontPicture, headersFile, pictureShell, sharePage, withPreview, withSlash } from "./share.ts";
+import { CARD_SIZE, cardOf, collectionPicture, frontPicture, headersFile, pictureShell, reportPage, reportPicture, sharePage, withPreview, withSlash } from "./share.ts";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(appDir, "dist");
@@ -54,6 +54,8 @@ const slugs = new Set(cards.map((c) => c.slug));
 if (slugs.size !== cards.length || slugs.has("")) fail("Two collections share one link name.");
 
 writeFileSync(join(dist, "index.html"), withPreview(readFileSync(join(dist, "index.html"), "utf8"), publicUrl));
+mkdirSync(join(dist, "royalties"), { recursive: true });
+writeFileSync(join(dist, "royalties", "index.html"), reportPage(data, publicUrl));
 for (const card of cards) {
   mkdirSync(join(dist, "c", card.slug), { recursive: true });
   writeFileSync(join(dist, "c", card.slug, "index.html"), sharePage(card, publicUrl));
@@ -136,7 +138,11 @@ async function takePictures(pictures: { html: string; file: string }[]): Promise
   }
 }
 
-await takePictures([{ html: frontPicture(), file: join(dist, "card.png") }, ...cards.map((card) => ({ html: collectionPicture(card), file: join(dist, "c", card.slug, "card.png") }))]);
+await takePictures([
+  { html: frontPicture(), file: join(dist, "card.png") },
+  { html: reportPicture(data), file: join(dist, "royalties", "card.png") },
+  ...cards.map((card) => ({ html: collectionPicture(card), file: join(dist, "c", card.slug, "card.png") })),
+]);
 
 // ------------------------------------------------------------------ the publish checklist
 

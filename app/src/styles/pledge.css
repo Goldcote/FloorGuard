@@ -4,15 +4,22 @@
 :root {
   /* the part of a column that stays with the project: context beside the accent, 3:1 on the surface */
   --bar-rest: #978b74;
+  /* between that and the accent, and the ink that reads on both */
+  --bar-mid: #6f8f7f;
+  --on-rest: #17130a;
 }
 
 :root[data-theme="dark"] {
   --bar-rest: #5f718a;
+  --bar-mid: #3f7f86;
+  --on-rest: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bar-rest: #5f718a;
+    --bar-mid: #3f7f86;
+    --on-rest: #ffffff;
   }
 }
 
@@ -728,9 +735,182 @@
   justify-self: stretch;
 }
 
+/* ================================================================ the royalty report */
+
+.report-card {
+  margin-bottom: var(--s6);
+  padding: var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+}
+
+.paid-groups {
+  display: grid;
+  align-items: start;
+}
+
+.paid-group {
+  min-width: 0;
+  margin: 0;
+}
+
+.paid-plot {
+  display: flex;
+  align-items: flex-end;
+}
+
+.paid-plot .chart {
+  flex: none;
+}
+
+.paid-group svg {
+  display: block;
+  overflow: visible;
+}
+
+.paid-group svg.pick {
+  cursor: pointer;
+}
+
+.paid-group circle {
+  fill: var(--bar-rest);
+  stroke: transparent;
+  stroke-width: 2px;
+  transition: stroke 0.12s ease;
+}
+
+.paid-group.sometimes circle {
+  fill: var(--bar-mid);
+}
+
+.paid-group.mostly circle {
+  fill: var(--accent);
+}
+
+.paid-group g.on circle {
+  stroke: var(--text);
+}
+
+.paid-group svg text {
+  fill: var(--on-rest);
+  font-family: var(--display);
+  font-weight: 600;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.paid-group.mostly svg text {
+  fill: var(--accent-contrast);
+}
+
+.paid-group svg text.traded {
+  font-weight: 500;
+}
+
+.paid-group figcaption {
+  display: grid;
+  gap: 2px;
+  padding: var(--s3) var(--s3) 0 0;
+  border-top: 1px solid var(--border-strong);
+}
+
+.paid-share {
+  font-family: var(--display);
+  font-size: clamp(30px, 3.6vw, 44px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.paid-group.mostly .paid-share {
+  color: var(--accent);
+}
+
+.paid-of {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.paid-who {
+  margin-top: var(--s2);
+  font-size: var(--fs-sm);
+}
+
+.report-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-top: var(--s5);
+}
+
+.report-foot p {
+  margin: 0;
+}
+
+.gate {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: var(--s5) var(--s6);
+  padding: var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+}
+
+.gate p {
+  margin: 0;
+}
+
+.gate-text,
+.gate-rows {
+  display: grid;
+  gap: var(--s4);
+  align-content: start;
+}
+
+.gate-text strong {
+  display: block;
+  margin-bottom: var(--s1);
+  font-family: var(--display);
+  font-size: var(--fs-xl);
+  line-height: 1.2;
+}
+
+.gate-row {
+  display: grid;
+  gap: var(--s2);
+}
+
+.gate-row strong {
+  font-family: var(--display);
+  font-size: var(--fs-lg);
+}
+
+.gate-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gate-dots i {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--bar-rest);
+  border-radius: 50%;
+}
+
+.gate-dots i.refuses {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
 /* ================================================================ narrow screens */
 
 @media (max-width: 860px) {
+  .gate,
   .check-card {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -746,6 +926,8 @@
 }
 
 @media (max-width: 720px) {
+  .gate,
+  .report-card,
   .check-main,
   .check-side,
   .pledge-card,

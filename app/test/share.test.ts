@@ -1,8 +1,8 @@
 // The pages and pictures around a hosted build (scripts/share.ts).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { cardOf, collectionPicture, escapeHtml, headersFile, previewTags, sharePage, withPreview, withSlash } from "../scripts/share.ts";
-import { checkLink } from "../src/lib/links";
+import { cardOf, collectionPicture, escapeHtml, headersFile, previewTags, reportPage, reportPicture, sharePage, withPreview, withSlash } from "../scripts/share.ts";
+import { checkLink, reportLink } from "../src/lib/links";
 import { findCollection, type RoyaltyCollection, type RoyaltyData } from "../src/lib/royalties";
 
 const data = JSON.parse(readFileSync(new URL("../src/generated/royalties.json", import.meta.url), "utf8")) as RoyaltyData;
@@ -37,9 +37,22 @@ describe("link previews", () => {
     expect(page).not.toMatch(/<script/i);
   });
 
+  it("does the same for the royalty report", () => {
+    const page = reportPage(data, SITE);
+    const link = reportLink(SITE);
+    expect(link).toBe("https://example.org/floor/royalties/");
+    expect(page).toContain(`<meta property="og:url" content="${link}" />`);
+    expect(page).toContain(`<meta property="og:image" content="${link}card.png" />`);
+    expect(page).toContain('<meta http-equiv="refresh" content="0; url=../#/royalties" />');
+    expect(page).toContain('href="../boot.css"');
+    expect(page).toMatch(/Of 121 collections, 78 were paid on more than 80% of their sales and 36 on 20% or fewer\./);
+    expect(page).not.toMatch(/<script/i);
+  });
+
   it("lets nothing in a collection's name become markup", () => {
     const card = cardOf(hostile, data);
-    for (const text of [sharePage(card, SITE), collectionPicture(card)]) {
+    const large = { ...data, collections: [{ ...hostile, volume: 1e6 }, ...data.collections] };
+    for (const text of [sharePage(card, SITE), collectionPicture(card), reportPicture(large)]) {
       expect(text).not.toMatch(/<script|<img/i);
       expect(text).toContain("&lt;script&gt;");
     }

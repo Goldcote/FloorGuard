@@ -166,9 +166,14 @@ export function RealRoyalties() {
             If all of the royalties were pledged: each week's are divided by that week's floor. Buying moves a price, so a real bid would have bought fewer. Some of these sales may be people trading
             with themselves; the chain does not say. Of the {data.collections.length} collections listed, {paid} were paid a royalty on more than 80% of their sales. Bored Apes, Pudgy Penguins, Milady and Azuki were paid on 3 to 7% of theirs.
           </p>
-          <a className="btn secondary" href={href("/check")}>
-            Look up yours
-          </a>
+          <div className="button-row">
+            <a className="btn secondary" href={href("/check")}>
+              Look up yours
+            </a>
+            <a className="btn secondary" href={href("/royalties")}>
+              Who still pays creators?
+            </a>
+          </div>
         </>
       ) : (
         <Skeleton lines={6} />

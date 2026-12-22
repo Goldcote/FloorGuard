@@ -14,11 +14,15 @@ export const LIST_STEP_URL = `${GUIDE_URL}#if-your-contract-keeps-a-list`;
  */
 const PUBLIC_URL: string = import.meta.env?.VITE_PUBLIC_URL ?? "";
 
+/** A page's link for sharing: its small page on a hosted build, the page itself on any other. */
+const shareLink = (page: string, path: string, publicUrl: string): string =>
+  publicUrl !== "" ? `${publicUrl.replace(/\/*$/, "/")}${page}/` : `${window.location.origin}${window.location.pathname}#${path}`;
+
 /** The link to a collection's floor check, for sharing. */
-export function checkLink(slug: string, publicUrl = PUBLIC_URL): string {
-  if (publicUrl !== "") return `${publicUrl.replace(/\/*$/, "/")}c/${slug}/`;
-  return `${window.location.origin}${window.location.pathname}#/check?c=${slug}`;
-}
+export const checkLink = (slug: string, publicUrl = PUBLIC_URL): string => shareLink(`c/${slug}`, `/check?c=${slug}`, publicUrl);
+
+/** The link to the royalty report, for sharing. */
+export const reportLink = (publicUrl = PUBLIC_URL): string => shareLink("royalties", "/royalties", publicUrl);
 
 /** Opens a post for the visitor to read, change and send themselves. */
 export const postLink = (text: string, url: string): string => `https://x.com/intent/post?${new URLSearchParams({ text, url })}`;

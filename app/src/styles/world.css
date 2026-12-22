@@ -3758,7 +3758,8 @@
   max-width: 86ch;
 }
 
-.fair-notes p {
+.fair-notes p,
+.fair-notes .plain-list {
   color: var(--muted);
 }
 
