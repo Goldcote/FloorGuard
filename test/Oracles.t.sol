@@ -65,7 +65,10 @@ contract OraclesTest is Base {
         _record(10 ether);
         _record(10 ether);
         _record(10 ether);
-        skip(7 days + 1);
+        skip(30 days);
+        (uint256 price,) = salesOracle.floorPrice(collection);
+        assertEq(price, 10 ether, "a month old still counts");
+        skip(1);
         _record(30 ether);
         vm.expectRevert(abi.encodeWithSelector(SalesFloorOracle.InsufficientData.selector, 1, 3));
         salesOracle.floorPrice(collection);

@@ -138,8 +138,9 @@ contract Vault is IVault, IRandomnessConsumer, Ownable2Step, ReentrancyGuard {
     bool public raffleRenounced;
     /// @notice The highest reserve that can be set. Sixteen times it still fits an auction's price.
     uint256 public constant MAX_MIN_RESERVE = type(uint128).max / AUCTION_START_MULTIPLE;
-    /// @notice Oracle prices older than this are rejected.
-    uint256 public maxOracleAge = 3 days;
+    /// @notice Oracle prices older than this are rejected. An old price can only make an unlock early or
+    ///         late: no auction sells below what the holding needed to unlock.
+    uint256 public maxOracleAge = 7 days;
 
     uint256 public holdingCount;
     mapping(uint256 vaultId => Holding) public holdings;
