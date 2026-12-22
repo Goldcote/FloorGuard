@@ -1,5 +1,6 @@
 // Configuration from environment variables, optionally on top of a small JSON file with the same keys.
 // The private key is turned into a signer here and the raw key is never stored on the returned object.
+// Where ETH is worth something the key has to come from an encrypted keystore.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +85,12 @@ type Env = Record<string, string | undefined>;
 
 const SECRET_KEYS = ["KEEPER_PRIVATE_KEY", "KEEPER_KEYSTORE_PASSWORD"] as const;
 
+/**
+ * Where a key may be given in the clear, because nothing it can hold is worth anything: local chains, and
+ * the public test networks Sepolia, Base Sepolia, Holesky, Hoodi, Arbitrum Sepolia and OP Sepolia.
+ */
+const PLAIN_KEY_CHAINS: readonly number[] = [31337, 1337, 11155111, 84532, 17000, 560048, 421614, 11155420];
+
 function bool(env: Env, key: string, fallback: boolean): boolean {
   const raw = env[key]?.trim().toLowerCase();
   if (raw === undefined || raw === "") return fallback;
@@ -144,9 +151,17 @@ export function mergeConfigFile(env: Env, base = process.cwd()): Env {
   return merged;
 }
 
-function loadAccount(env: Env, base: string): LocalAccount | null {
+function loadAccount(env: Env, base: string, chainId: number): LocalAccount | null {
   const rawKey = env.KEEPER_PRIVATE_KEY?.trim();
   const keystore = env.KEEPER_KEYSTORE?.trim();
+  if (rawKey && !PLAIN_KEY_CHAINS.includes(chainId)) {
+    throw new ConfigError(
+      `KEEPER_PRIVATE_KEY is only for local chains and test networks, and chain ${chainId} is neither. Put the key in an ` +
+        "encrypted keystore instead: run `cast wallet import floorguard-keeper --interactive`, set KEEPER_KEYSTORE to the file it " +
+        "writes (in .foundry/keystores of your home directory) and KEEPER_KEYSTORE_PASSWORD_FILE to a file with its password, " +
+        "and remove KEEPER_PRIVATE_KEY",
+    );
+  }
   if (rawKey && keystore) throw new ConfigError("set KEEPER_PRIVATE_KEY or KEEPER_KEYSTORE, not both");
   let key: Hex | null = null;
   if (rawKey) {
@@ -176,12 +191,13 @@ function loadAccount(env: Env, base: string): LocalAccount | null {
 }
 
 /**
- * Build the configuration. `env` is not modified, except that with `scrub` the secrets are removed
- * from it once the signer exists, so that nothing later in the process can read or print them.
+ * Build the configuration. `env` is not modified, except that with `scrub` the secrets are removed from
+ * it as soon as they have been read, so that nothing later in the process can read or print them.
  */
 export function loadConfig(rawEnv: Env = process.env, options: { base?: string; scrub?: boolean } = {}): Config {
   const base = options.base ?? process.cwd();
   const env = mergeConfigFile(rawEnv, base);
+  if (options.scrub) for (const key of SECRET_KEYS) delete rawEnv[key];
 
   const rpcUrl = env.KEEPER_RPC_URL?.trim();
   if (!rpcUrl) throw new ConfigError("KEEPER_RPC_URL is required");
@@ -189,15 +205,14 @@ export function loadConfig(rawEnv: Env = process.env, options: { base?: string; 
   const chainId = int(env, "KEEPER_CHAIN_ID", 0);
   if (chainId === 0) throw new ConfigError("KEEPER_CHAIN_ID is required");
 
-  const account = loadAccount(env, base);
-  if (options.scrub) for (const key of SECRET_KEYS) delete rawEnv[key];
+  const account = loadAccount(env, base, chainId);
 
   const askedDryRun = bool(env, "KEEPER_DRY_RUN", false);
   const dryRun = askedDryRun || account === null;
   const dryRunReason = !dryRun
     ? null
     : account === null
-      ? "no private key configured (KEEPER_PRIVATE_KEY or KEEPER_KEYSTORE)"
+      ? "no private key configured (KEEPER_KEYSTORE, or KEEPER_PRIVATE_KEY on a test network)"
       : "KEEPER_DRY_RUN is on";
 
   const tasks = Object.fromEntries(

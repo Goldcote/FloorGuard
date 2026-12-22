@@ -152,7 +152,7 @@ selects `json`, `text` or `both`.
 | Exit | Meaning |
 |---|---|
 | 0 | Ran. Nothing to report. |
-| 1 | Could not start: bad configuration, RPC unreachable, wrong chain id, no code at the deployment's addresses. |
+| 1 | Could not start: bad configuration, a private key in the clear where a keystore is required, RPC unreachable, wrong chain id, no code at the deployment's addresses. |
 | 2 | Ran, and something needs a person: a market waiting over an hour for a price, a stuck round, a call that was due but not sent (simulation reverted, budget, gas price), a monitoring warning. |
 | 3 | A task or a transaction failed, a transaction is still pending, or monitoring found an error-level condition (an owner or randomness provider that is not the expected one, Games holding less than it accounts for). |
 
@@ -184,16 +184,27 @@ single process, which is enough for `watch` and not for cron: set
 
 ### The key
 
-The key is read from `KEEPER_PRIVATE_KEY`, or from an encrypted keystore
-(`KEEPER_KEYSTORE`, Web3 Secret Storage v3 as written by `cast wallet import`)
-with its password in `KEEPER_KEYSTORE_PASSWORD` or
-`KEEPER_KEYSTORE_PASSWORD_FILE`. It is turned into a signer at start-up, removed
-from the process environment, never stored on the configuration object and
-never logged; the RPC URL is logged without its path and query, since those
-often carry an API key.
+Use a fresh key that owns nothing, and fund it with gas money only. Keep it in
+an encrypted keystore:
 
-Use a fresh key that owns nothing, and fund it with gas money only. The
-monitoring task warns if the keeper's key is the owner of any contract.
+```sh
+cast wallet import floorguard-keeper --interactive   # asks for the key and a password
+```
+
+This writes `.foundry/keystores/floorguard-keeper` in your home directory. Set
+`KEEPER_KEYSTORE` to the full path of that file, and give its password in a file
+only the keeper's user can read (`KEEPER_KEYSTORE_PASSWORD_FILE`) or in
+`KEEPER_KEYSTORE_PASSWORD`. Any Web3 Secret Storage v3 file will do.
+
+`KEEPER_PRIVATE_KEY`, the key in the clear, is accepted only where nothing it
+can hold is worth anything: on local chains (31337 and 1337) and on the public
+test networks Sepolia, Base Sepolia, Holesky, Hoodi, Arbitrum Sepolia and OP
+Sepolia. On any other chain the keeper refuses to start with it, dry run or not.
+
+Either way the key is turned into a signer at start-up, removed from the process
+environment, never stored on the configuration object and never logged. The RPC
+URL is logged without its path and query, since those often carry an API key.
+The monitoring task warns if the keeper's key is the owner of any contract.
 
 ## Safe by construction
 
