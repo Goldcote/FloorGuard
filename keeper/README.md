@@ -38,11 +38,12 @@ Three kinds of call are **opt-in and off by default**:
   since refunds are its only possible outcome.
 - `KEEPER_VAULT_START_AUCTION`: start the Dutch auction of a holding that
   governance has left unlocked for more than the 30-day window.
-- `KEEPER_VAULT_RESTART_AUCTION`: restart an oracle-priced auction that has sat
-  at its reserve without a buyer for `KEEPER_VAULT_RESTART_DWELL_SECONDS` (three
-  days). The contract allows a restart in the first second the price reaches
-  the reserve, which would put it back at 16 times the reserve before anyone
-  could buy there; the dwell time is the keeper's own rule.
+- `KEEPER_VAULT_RESTART_AUCTION`: restart an auction that has sat at its
+  reserve without a buyer for `KEEPER_VAULT_RESTART_DWELL_SECONDS` (three
+  days). A restart puts the price back to 16 times the reserve or more. The
+  contract allows it after a day at the reserve, in some cases two; the longer
+  wait is the keeper's own rule. An auction that the protocol owner priced
+  (`startExitAuction`) is left to the owner.
 
 ### The Vault
 
@@ -86,6 +87,9 @@ raffle, never through the draw. Each pass the keeper:
 
 The keeper never answers the draw itself: the random word comes from the
 randomness provider.
+
+An auction opens a day after it is started (`AUCTION_NOTICE`), and nobody can
+buy before. How long one has sat at its reserve is counted from its opening.
 
 ## What it does not do
 
@@ -332,8 +336,8 @@ timing:
 - **Abort instead of waiting.** Once a round or raffle is past its abort time,
   refunds can be opened. For a ticket raffle with a drawn winner that nobody
   settled for a week, an abort takes the prize back from the winner.
-- **Restart an auction the moment it reaches its reserve**, so that nobody can
-  buy at the reserve.
+- **Restart an auction as soon as the contract allows**, a day or two after it
+  has reached its reserve, where this keeper waits three days.
 - **Unlock at a chosen moment.** A picked holding can be unlocked at any time
   in the day its draw's result lasts, or not at all; the median floor recorded
   at `unlock` sets a lower bound on later auction openings. With several picked
