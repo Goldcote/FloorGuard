@@ -2,7 +2,7 @@
 // pledged share of it is worth. Reads no chain and needs no wallet.
 import { useMemo, useState } from "react";
 import { parseTolerance } from "../lib/parse";
-import { INTEREST_URL, REPO_URL, checkLink, postLink } from "../lib/links";
+import { INTEREST_URL, LIST_STEP_URL, REPO_URL, checkLink, postLink } from "../lib/links";
 import { countText, ethText, findCollection, percentText, pledgeFromNumbers, pledgeOver, slugOf, type RoyaltyCollection, type RoyaltyData, type Works } from "../lib/royalties";
 import { href, setRouteParam, useRouteParam } from "../routes";
 import { Addr, Badge, Field, PageHead, Panel, Skeleton } from "../ui";
@@ -92,6 +92,14 @@ function Result({ collection, data, share, onShare }: { collection: RoyaltyColle
         </dl>
         <p className="check-works">
           <Badge tone={works.tone}>{works.label}</Badge> {works.text}
+          {collection.works === "ask" && (
+            <>
+              {" "}
+              <a href={LIST_STEP_URL} target="_blank" rel="noreferrer noopener">
+                How that is done
+              </a>
+            </>
+          )}
         </p>
       </div>
     </section>

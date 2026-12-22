@@ -2,13 +2,15 @@
 
 Thank you for looking. FloorGuard is an unaudited prototype built in the open,
 and the most useful help is listed in section 15 of the
-[design paper](docs/FLOORGUARD-V1.md#15-how-to-contribute): security review,
-mechanism design, front end, operations, legal, and NFT communities that want a
-home venue.
+[design paper](docs/FLOORGUARD-V1.md#15-how-to-contribute): a collection that
+would pledge some of its royalties and go first, security review, mechanism
+design, front end, operations and legal.
 
 ## Where to start
 
 - Read the [README](README.md) and the [design paper](docs/FLOORGUARD-V1.md).
+- With a collection of your own, start with
+  [the guide for collections](docs/FOR-COLLECTIONS.md).
 - Pick an issue labelled `help wanted` or `good first issue`, or one of the
   [open problems](docs/FLOORGUARD-V1.md#13-open-problems), and say in the issue
   that you are looking at it.
@@ -23,7 +25,7 @@ home venue.
 | Web app | `app/` | `npm test` and `npm run typecheck` |
 | Keeper bot | `keeper/` | `npm test` and `npm run typecheck` |
 | Economics models | `test/econ/` | `python3 test/econ/<model>.py` |
-| Design paper | `docs/FLOORGUARD-V1.md`, `paper/` | see `paper/README.md` |
+| Design paper | `paper/src/content.mjs`, never the Markdown built from it | `npm run check`, see `paper/README.md` |
 
 The README explains how to run everything against a local chain. CI runs the
 same checks on every pull request.

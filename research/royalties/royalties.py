@@ -403,7 +403,8 @@ def build(args):
     volume = sum(c["volume"] for c in counted.values())
     creator = sum(c["creator"] for c in counted.values())
     print(f"{sum(c['sales'] for c in counted.values()):,} sales in {len(counted):,} collections, {volume:,.0f} ETH")
-    print(f"creators were paid {creator:,.1f} ETH, {100 * creator / volume:.2f}% of it")
+    paid = sum(1 for c in counted.values() if c["creator"] > 0)
+    print(f"creators of {paid:,} collections were paid {creator:,.1f} ETH, {100 * creator / volume:.2f}% of it")
     for least in (0.1, 1, 5, 10):
         print(f"  {sum(1 for c in counted.values() if c['creator'] >= least)} collections with {least} ETH or more")
     print(f"{len(skip)} addresses left out as marketplace or aggregator fees: {', '.join(sorted(skip))}")

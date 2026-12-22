@@ -1,7 +1,7 @@
 // What a project or a holder wants to know, in the order they ask it: how it is done, what they get,
 // how big it is, how it differs from what they know, who can touch the money, and the usual questions.
 import type { ReactNode } from "react";
-import { INTEREST_URL, REPO_URL } from "../lib/links";
+import { GUIDE_URL, INTEREST_URL, REPO_URL } from "../lib/links";
 import { countText, ethText, percentText, pledgeOver, slugOf, type Works } from "../lib/royalties";
 import { href } from "../routes";
 import { Badge, Skeleton } from "../ui";
@@ -54,9 +54,14 @@ export function Steps() {
           </li>
         ))}
       </ol>
-      <button type="button" className="btn secondary" onClick={openDemo("/pledge")}>
-        Do all three in the demo
-      </button>
+      <div className="hero-actions">
+        <button type="button" className="btn secondary" onClick={openDemo("/pledge")}>
+          Do all three in the demo
+        </button>
+        <a className="btn secondary" href={GUIDE_URL} target="_blank" rel="noreferrer noopener">
+          The guide for a collection's team
+        </a>
+      </div>
     </section>
   );
 }
@@ -121,7 +126,7 @@ export function RealRoyalties() {
     <section className="lp-section" aria-labelledby="data-title">
       <Head id="data-title" eyebrow="How big it is" title="90 days of real royalties, counted in floor NFTs.">
         {data
-          ? `Every sale of a single NFT for ETH on Seaport, the exchange behind OpenSea, ${periodText(data)}: ${data.sales.toLocaleString("en-US")} sales, ${Math.round(data.creatorEth)} ETH to creators. These ${SHOWN} collections were paid the most.`
+          ? `Every sale of a single NFT for ETH on Seaport, the exchange behind OpenSea, ${periodText(data)}: ${data.sales.toLocaleString("en-US")} sales, ${data.creatorEth} ETH to creators. These ${SHOWN} collections were paid the most.`
           : "Every sale of a single NFT for ETH on Seaport, the exchange behind OpenSea, over 90 days."}
       </Head>
       {rows && data ? (

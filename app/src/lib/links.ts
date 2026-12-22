@@ -3,6 +3,10 @@
 export const REPO_URL = "https://github.com/Goldcote/FloorGuard";
 /** The issue form a project fills in to be among the first pledges. */
 export const INTEREST_URL = `${REPO_URL}/issues/new?template=pledge.yml`;
+/** What a collection's team would do, what it costs, and what to check first. */
+export const GUIDE_URL = `${REPO_URL}/blob/main/docs/FOR-COLLECTIONS.md`;
+/** The step for contracts that keep a list of who may move their tokens. */
+export const LIST_STEP_URL = `${GUIDE_URL}#if-your-contract-keeps-a-list`;
 
 /**
  * Where this build is hosted, with a trailing slash ("" when it was not said). A hosted build also has

@@ -11,8 +11,10 @@ a little of the floor.
 > professional audit, and no public network runs it yet. [SECURITY.md](SECURITY.md) says what can go wrong.
 
 **[Try the demo](https://goldcote.github.io/FloorGuard/)** (in your browser, with play money and no wallet) ·
-**[Read the design paper](docs/FLOORGUARD-V1.md)** ·
+**[Read the design paper](docs/FLOORGUARD-V1.md)** (or as [PDF and Word](https://github.com/Goldcote/FloorGuard/releases/latest)) ·
 **[Put your collection forward](https://github.com/Goldcote/FloorGuard/issues/new?template=pledge.yml)**
+
+[![The front page of the web app: look up a collection and see what its royalties of the last 90 days would have bought](docs/img/app-landing.webp)](https://goldcote.github.io/FloorGuard/)
 
 ## For a project: two transactions and one setting
 
@@ -25,6 +27,9 @@ a little of the floor.
 
 Whoever owns the NFT contract does this alone. Nobody has to approve it, nobody holds the money in between, and
 FloorGuard takes nothing from it. There is nothing for holders to buy or to move to.
+
+What it costs, which contracts it works with, what can be taken back and what to check first:
+**[the guide for collections](docs/FOR-COLLECTIONS.md)**.
 
 ## How it works
 
@@ -55,7 +60,7 @@ half of a 5% royalty is pledged, about one NFT is bought for every forty that ar
 
 ## Is there anything left to pledge?
 
-Yes, where a collection's contract asks for royalties. In the 90 days to 22 December 2026 the creators of 8,807
+Yes, where a collection's contract asks for royalties. In the 90 days to 22 December 2026 the creators of 4,068
 collections were paid 460 ETH on Seaport, the exchange behind OpenSea. Some of them, and what all of it was worth in
 their own NFTs at each week's floor:
 
@@ -143,8 +148,8 @@ script/         deployment, its checks, the hand-over and the two rehearsals
 app/            the web app and its demo
 keeper/         the bot for the daily steps
 research/       what royalties are really paid, and which collections work
-docs/           the paper, architecture, reviews, test network and launch guides
-paper/          builds the paper's PDF and Word file
+docs/           the guide for collections, the paper, architecture, reviews, test network and launch
+paper/          the text of the paper, and what builds it as Markdown, PDF and Word
 ```
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains every contract. The idea started as a

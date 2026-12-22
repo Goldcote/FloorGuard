@@ -8,7 +8,8 @@ on sales over 90 days, and how many of the collection's cheapest NFTs that money
 | Sales counted | 853,325, of 8,807 collections |
 | Traded | 39,718 ETH |
 | Paid to creators | 460.5 ETH, 1.16% of it |
-| Collections whose creators got 1 ETH or more | 68 |
+| Collections whose creators got anything | 4,068 |
+| 1 ETH or more | 68 |
 | 10 ETH or more | 12 |
 | Period | 22 September to 22 December 2026, Ethereum blocks 26,034,374 to 26,682,374 |
 
