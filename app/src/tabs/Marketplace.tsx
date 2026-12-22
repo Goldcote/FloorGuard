@@ -7,12 +7,11 @@ import { acceptOfferCall, approveCall, cancelOfferCall, makeCollectionOfferCall,
 import { useChainTime, useProtocol, useRead } from "../hooks";
 import { bps, eth, relative } from "../lib/format";
 import { parseEth, parseTolerance, parseUint, TOLERANCE_HINT } from "../lib/parse";
-import { readExpectedProceeds, readFloorBid, readOpenOffers, readOverview, readTokenState, withSlippage, type Offer } from "../lib/reads";
+import { readExpectedProceeds, readFloorBid, readOpenOffers, readOverview, readOwnedTokens, readTokenState, withSlippage, type Offer } from "../lib/reads";
 import { href } from "../routes";
 import { ReviewAgain, useTx, single } from "../tx";
 import { ActionButton, Addr, Badge, Empty, Field, PageHead, Panel, QueryView } from "../ui";
 import { saleSplit, toEth } from "../viz/curves";
-import { ownedTokens } from "../viz/data";
 import { LiveDot, SplitBar, TokenTile, type SplitPart } from "../viz/parts";
 import { LOGS_FROM_BLOCK } from "../wagmi";
 
@@ -29,7 +28,7 @@ function splitParts(price: bigint, feeBps: bigint, royalty: bigint, projectBps: 
 }
 
 export function Marketplace({ collection }: { collection: Address }) {
-  const { client, deployment: d, user, demo } = useProtocol();
+  const { client, deployment: d, user } = useProtocol();
   const now = useChainTime();
   const { run } = useTx();
   const query = useRead(["offers", user], (c, dep) => readOpenOffers(c, dep, LOGS_FROM_BLOCK, user));
@@ -49,10 +48,12 @@ export function Marketplace({ collection }: { collection: Address }) {
   const [otherCollectionOk, setOtherCollectionOk] = useState<string>();
   const feeBps = query.data?.feeBps ?? 0n;
   const projectBps = overview.data?.projectShare.bps ?? 0;
-  const owned = ownedTokens(demo);
 
   const offers = query.data?.offers ?? [];
   const selected = offers.find((o) => o.id.toString() === selectedId);
+  // the tokens that could go into the selected offer, which may be for another collection than the page's
+  const offerCollection = selected?.collection ?? collection;
+  const owned = useRead(["ownedTokens", offerCollection, user], (c) => readOwnedTokens(c, offerCollection, user!), !!user).data ?? [];
   const sameCollection = (o: Offer) => o.collection.toLowerCase() === collection.toLowerCase();
   const sellToken = selected ? (selected.collectionWide ? parseUint(acceptToken) : selected.tokenId) : undefined;
   // Fee and royalty for exactly this token and price, as the contract would compute them now.
@@ -280,7 +281,7 @@ export function Marketplace({ collection }: { collection: Address }) {
                       {selected.collectionWide && (
                         <>
                           {owned.length > 0 && (
-                            <div className="token-picks" role="group" aria-label="Your tokens in the demo">
+                            <div className="token-picks" role="group" aria-label="Your tokens of this collection">
                               {owned.map((id) => (
                                 <button key={id.toString()} type="button" className={sellToken === id ? "token-pick on" : "token-pick"} aria-pressed={sellToken === id} onClick={() => setAcceptToken(id.toString())}>
                                   <TokenTile tokenId={id} size={48} />

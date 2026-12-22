@@ -328,6 +328,14 @@ function CallBlock({ calls, demo }: { calls: readonly (CallSummary & { step: str
               <code>{call.functionName}</code>
             </dd>
           </div>
+          {call.transfer && (
+            <div>
+              <dt>Sends</dt>
+              <dd>
+                token #{call.transfer.tokenId} to {call.transfer.toName ?? "Unknown address"} <code>{call.transfer.to}</code>
+              </dd>
+            </div>
+          )}
           <div>
             <dt>Value</dt>
             <dd>{demo ? playMoney(call.value) : call.value}</dd>

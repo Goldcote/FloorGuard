@@ -14,6 +14,8 @@ export type CallSummary = {
   value: string;
   /** For an ERC-721 approval: the account allowed to move the token(s), and which. */
   approval?: { spender: Address; spenderName?: string; scope: string };
+  /** For a token sent directly: where it goes, and which. */
+  transfer?: { to: Address; toName?: string; tokenId: string };
 };
 
 const NAMES: Partial<Record<keyof Deployment, string>> = {
@@ -21,6 +23,8 @@ const NAMES: Partial<Record<keyof Deployment, string>> = {
   marketplace: "Marketplace",
   buybackEngine: "Buyback engine",
   vault: "Vault",
+  floorPledgeFactory: "Pledge factory",
+  floorSweeper: "Floor sweeper",
   predictionMarket: "Prediction market",
   points: "Points",
   vaultRaffle: "Vault raffle",
@@ -58,6 +62,11 @@ export function summariseCall(call: Call, d: Deployment | undefined): CallSummar
   } else if (call.functionName === "setApprovalForAll") {
     const [spender, approved] = call.args as [Address, boolean];
     summary.approval = { spender, spenderName: contractName(d, spender), scope: approved ? "every token of the collection" : "none (revoked)" };
+    summary.contractName ??= "NFT collection";
+  } else if (call.functionName === "safeTransferFrom") {
+    // a token sent to the engine is a sale; the transfer itself is a call to the collection
+    const [, to, tokenId] = call.args as [Address, Address, bigint];
+    summary.transfer = { to, toName: contractName(d, to), tokenId: tokenId.toString() };
     summary.contractName ??= "NFT collection";
   }
   return summary;

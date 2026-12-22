@@ -2,7 +2,7 @@
 // conditions the claim depends on. The words follow docs/FAIRNESS.md.
 import { useProtocol, useRead } from "../hooks";
 import { bps, duration, eth } from "../lib/format";
-import { readFairnessStatus, readGames, SLOTS_PAY_TABLE, type FairnessStatus } from "../lib/reads";
+import { isPresent, readFairnessStatus, readGames, SLOTS_PAY_TABLE, type FairnessStatus } from "../lib/reads";
 import { Addr, Badge, Notice, PageHead, Panel, QueryView } from "../ui";
 import { FairnessWalk } from "../viz/FairnessWalk";
 
@@ -34,8 +34,8 @@ function conditions(s: FairnessStatus, demo: boolean): { title: string; verdict:
       text: demo
         ? "The demo has no owner to trust or distrust; on a chain the owner can replace the randomness provider."
         : s.ownerIsContract
-          ? "The owner of Games is a contract. It could be a timelock or a multisig; this app cannot tell which."
-          : "The owner of Games is a plain account. It can replace the randomness provider at any moment.",
+          ? "The owner of the contracts is itself a contract. It could be a timelock or a multisig; this app cannot tell which."
+          : "The owner of the contracts is a plain account. It can replace the randomness provider at any moment.",
     },
     { title: "The source is verified on the block explorer", verdict: demo ? "no" : "unknown", text: demo ? "Nothing is deployed in the demo." : "This app cannot check that. Match the deployed bytecode to the repository on the explorer." },
     { title: "The code has been professionally audited", verdict: "no", text: "It has not been. Fair randomness does not protect against a bug elsewhere." },
@@ -45,7 +45,7 @@ function conditions(s: FairnessStatus, demo: boolean): { title: string; verdict:
 export function Fairness() {
   const { demo, deployment } = useProtocol();
   const status = useRead(["fairness"], readFairnessStatus);
-  const games = useRead(["fairnessGames"], (c, d) => readGames(c, d, (deployment?.demoCollection ?? d.treasury) as `0x${string}`));
+  const games = useRead(["fairnessGames"], (c, d) => readGames(c, d, (deployment?.demoCollection ?? d.treasury) as `0x${string}`), !!deployment && isPresent(deployment.games));
   return (
     <>
       <PageHead eyebrow="Fairness" title="What can be checked, and what cannot">
@@ -54,7 +54,7 @@ export function Fairness() {
       </PageHead>
 
       <Panel title="Follow one result through">
-        <FairnessWalk edgeBps={status.data?.games.edgeBps} />
+        <FairnessWalk edgeBps={status.data?.games?.edgeBps} />
         <p className="muted small walk-foot">
           Every settled bet, spin, lottery round and ticket raffle in this app has a Verify button that does this sum from the events, next to what the
           contract paid. For a draw the contract emits the winning ticket, and <code>ownerOfTicket</code> returns who held it. Vault raffle draws emit
@@ -139,39 +139,47 @@ export function Fairness() {
               </div>
               <div className="figures">
                 <div className="figure">
-                  <div className="figure-label">Owner of Games</div>
+                  <div className="figure-label">Owner of the contracts</div>
                   <div className="figure-value">
-                    <Addr address={s.gamesOwner} />
+                    <Addr address={s.owner} />
                   </div>
                   <div className="figure-hint">
                     {s.ownerIsContract ? "A contract. It could be a timelock or multisig; this app cannot tell which. The owner can replace the randomness provider." : "A plain account, not a timelock. The owner can replace the randomness provider at any moment."}
                   </div>
                 </div>
-                <div className="figure">
-                  <div className="figure-label">Games edge</div>
-                  <div className="figure-value">{bps(s.games.edgeBps)}</div>
-                  <div className="figure-hint">
-                    Minimum bet {eth(s.games.minBet)} ETH; an unanswered bet is refundable after {duration(s.games.refundTimeout)}
+                {s.games && (
+                  <>
+                    <div className="figure">
+                      <div className="figure-label">Games edge</div>
+                      <div className="figure-value">{bps(s.games.edgeBps)}</div>
+                      <div className="figure-hint">
+                        Minimum bet {eth(s.games.minBet)} ETH; an unanswered bet is refundable after {duration(s.games.refundTimeout)}
+                      </div>
+                    </div>
+                    <div className="figure">
+                      <div className="figure-label">Games limits</div>
+                      <div className="figure-value">{bps(s.games.maxExposureBps)} per bet</div>
+                      <div className="figure-hint">
+                        Of the bankroll at risk on one bet; {bps(s.games.maxTotalExposureBps)} of house funds across all open bets
+                        {games.data ? `; one wager at most ${bps(games.data.maxWagerBps)} of the bankroll` : ""}
+                      </div>
+                    </div>
+                  </>
+                )}
+                {s.lottery && (
+                  <div className="figure">
+                    <div className="figure-label">Lottery fee</div>
+                    <div className="figure-value">{bps(s.lottery.feeBps)}</div>
+                    <div className="figure-hint">For new rounds; minimum pot {eth(s.lottery.minPot)} ETH</div>
                   </div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Games limits</div>
-                  <div className="figure-value">{bps(s.games.maxExposureBps)} per bet</div>
-                  <div className="figure-hint">
-                    Of the bankroll at risk on one bet; {bps(s.games.maxTotalExposureBps)} of house funds across all open bets
-                    {games.data ? `; one wager at most ${bps(games.data.maxWagerBps)} of the bankroll` : ""}
+                )}
+                {s.ticketRaffle && (
+                  <div className="figure">
+                    <div className="figure-label">Ticket raffle fee</div>
+                    <div className="figure-value">{bps(s.ticketRaffle.feeBps)}</div>
+                    <div className="figure-hint">For new raffles; minimum pot {eth(s.ticketRaffle.minPot)} ETH</div>
                   </div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Lottery fee</div>
-                  <div className="figure-value">{bps(s.lottery.feeBps)}</div>
-                  <div className="figure-hint">For new rounds; minimum pot {eth(s.lottery.minPot)} ETH</div>
-                </div>
-                <div className="figure">
-                  <div className="figure-label">Ticket raffle fee</div>
-                  <div className="figure-value">{bps(s.ticketRaffle.feeBps)}</div>
-                  <div className="figure-hint">For new raffles; minimum pot {eth(s.ticketRaffle.minPot)} ETH</div>
-                </div>
+                )}
               </div>
             </>
           )}

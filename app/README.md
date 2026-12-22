@@ -10,8 +10,10 @@ It has two modes, switched in the header:
   browser tab, with play money and no wallet. It follows the contracts' rules through the same maths
   module the live path uses (`src/lib/gameMath.ts`), settles with a seeded pseudo-random generator,
   and runs its clock 600 times faster than real time so rounds end while you watch. It mirrors the
-  contracts' current rules: a bid that is the curve limited by the budget, a minimum bid, a curve
-  that restarts when money reaches a budget that could not cover it, points credited once per fee,
+  contracts' current rules: a bid that starts at almost nothing, doubles every six hours up to its
+  base and climbs slowly from there, that is never more than the budget and that nothing but time can
+  raise; pledges that split what arrives and are lowered only after their notice; points credited once
+  per fee,
   the prediction markets' dead band and short betting window, the games' wager cap and bankroll
   share, house shares, the vault's moving lock (daily floor samples and their median, a daily draw
   with a chance rising with age, a required floor falling with age, the weekly release cap, one
@@ -29,23 +31,33 @@ It has two modes, switched in the header:
   development build, or one built with `VITE_ENABLE_LOCAL=1`) also talks to a local node on a
   loopback address; see "Local development is not in a production build" below.
 
-The pages (hash routes, each a lazy chunk): `#/` landing · `#/app` overview · Trade (marketplace,
-floor bid) · Vault (holdings and auctions, licences, vault raffles) · Play (dice, slots, lottery,
-ticket raffles, predictions, the house) · Fairness. Design decisions are recorded in
-[DESIGN.md](DESIGN.md). The theme is dark on a first visit; the toggle's choice is remembered.
+The pages (hash routes, each a lazy chunk): `#/` landing · Pledge (the floor check, take the pledge) ·
+`#/app` overview · Trade (floor bid, marketplace) · Vault (holdings and auctions, licences, vault
+raffles) · Play (dice, slots, lottery, ticket raffles, predictions, the house) · Fairness. A page
+whose contract a deployment does not have is not shown, so a core deployment has the pledge, overview,
+floor bid, vault and fairness pages. Design decisions are recorded in [DESIGN.md](DESIGN.md). The theme
+is dark on a first visit; the toggle's choice is remembered.
 
 What each of the non-game pages shows:
 
-- **Landing**: a hero drawn from the demo simulation (the bid rising towards the floor line, the
-  demo vault's holdings resting on it), a scroll-driven, operable diagram of the flywheel running on
-  an explainer model with example amounts, the games, a fairness walkthrough, and the project's
-  status as `SECURITY.md` and `docs/AUDIT.md` state it.
+- **Landing**: the promise next to a real number to test it with (what a collection's creators were
+  paid, and how many floor NFTs a share of it was worth), the demo running as a scene, a
+  scroll-driven, operable diagram of the flywheel on an explainer model with example amounts, what a
+  project does and can change, the games as part of the full version, and the project's status as
+  `SECURITY.md` and `docs/AUDIT.md` state it.
+- **Floor check** (`#/check`): 93 collections with thirteen weeks of real royalties and floors, a
+  slider for the pledged share, how each collection's own contract behaves with a floor bid, and a
+  form for a collection that is not listed. It reads no chain: the numbers are a file made by
+  [`research/royalties`](../research/royalties/README.md). `#/check?c=koda` opens one collection.
+- **Take the pledge** (`#/pledge`): the three steps for whoever owns an NFT contract (open the bid,
+  create the pledge address, make it the payout address), then what arrived, how it was split, the
+  notice before a lower pledge and the lock.
 - **Overview**: the flywheel with the collection's real numbers (a dot travels only when the budget
   or the vault changed), key figures, next actions and the event stream.
-- **Floor bid**: the curve over time with sales and restarts, the cap, the minimum bid, the budget
-  as a ceiling and as fuel. The curve and the bid are told apart: "the curve is at X; the budget can
-  pay Y, so the bid is Y". In the demo the chart has the whole history; on a chain it draws the
-  climb that is running now.
+- **Floor bid**: sell a token in one transaction by sending it, or with an approval first where the
+  collection's contract wants that. The climb over time with its sales, the base, the cap, and the
+  budget as a ceiling and as fuel. In the demo the chart has the last twelve climbs; on a chain it
+  draws the climb that is running now.
 - **Vault**: the moving lock. The day's unlock draw (requested, waiting, what it picked), each
   collection's 30-day median floor, today's sample and its weekly release cap, with buttons for the
   permissionless steps (take today's floor sample, request today's draw). Each holding with its state,
@@ -298,6 +310,7 @@ Deploy with `script/Deploy.s.sol` (see its header for the VRF environment variab
 | `VITE_LOGS_WINDOW` | Largest block range of one `eth_getLogs` request. |
 | `VITE_ANVIL_RPC_URL` | Local node URL, development only. Defaults to `http://127.0.0.1:8545`; anything but a loopback address is ignored. |
 | `VITE_ENABLE_LOCAL` | `1` keeps the local-development machinery in a production build. Leave it unset for anything public. |
+| `VITE_PUBLIC_URL` | Where the build will be hosted. `npm run site` sets it; shared links then point at the pages with pictures. |
 | `VITE_DEMO_ONLY` | `1` builds the demo alone: no Live mode, no wallet connectors, no wallet discovery. Use it wherever the headers below cannot be sent or the origin is shared, such as GitHub Pages. |
 
 Reads made together go out as one multicall3 call on chains that have the contract (the public ones
@@ -306,18 +319,25 @@ time and stops while the tab is hidden.
 
 ## Deploying
 
+One command builds the app for the address it will have, with everything a hosted site needs around
+it, and runs the checklist at the end of this section on the result. It uploads nothing.
+
+```bash
+npm run site -- https://goldcote.github.io/FloorGuard/ --demo   # the demo alone
+npm run site -- https://app.example.org/                        # a live build
+```
+
+`dist/` then also holds the tags and the picture a shared link is shown with, and one small page with
+a picture of its own for every collection of the floor check (`/c/koda/`), which sends its visitor on
+to the app. The pictures are taken with an installed Chrome (`CHROME_PATH` if it is somewhere
+unusual). Plain `npm run build` still builds the app alone.
+
 ### The demo alone
 
 The hosted demo at https://goldcote.github.io/FloorGuard/ is a demo-only build served by GitHub Pages
 from the `gh-pages` branch. Pages cannot send the headers below and `goldcote.github.io` is shared by
-every Pages site of the account, so that build must never offer Live mode or talk to a wallet:
-
-```bash
-VITE_DEMO_ONLY=1 npm run build
-```
-
-Publish `dist/` with an empty `.nojekyll` file beside it. Then run the checklist at the end of this
-section on `dist/`.
+every Pages site of the account, so that build must never offer Live mode or talk to a wallet: that is
+what `--demo` (`VITE_DEMO_ONLY=1`) is for. Publish `dist/` as it is.
 
 ### A live build
 
@@ -325,13 +345,15 @@ The build uses relative asset URLs (`base: "./"`) and has no inline script or st
 a strict Content-Security-Policy without hashes. Serve it from a dedicated origin (never from a path
 of an IPFS gateway or any origin shared with other sites: everything on an origin shares its
 storage and its wallet permissions) with these headers, adding to `connect-src` only the RPC origins
-the build was configured with:
+the build was configured with. `npm run site` writes them to `dist/_headers`, which Cloudflare Pages
+and Netlify apply by themselves; on any other host they have to be set by hand:
 
 ```
 Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://<rpc-origin-1> https://<rpc-origin-2>; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()
+Cross-Origin-Opener-Policy: same-origin-allow-popups
 ```
 
 - `frame-ancestors` cannot be set from a `<meta>` tag: it has to be this header. Use
@@ -344,7 +366,8 @@ Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), m
 - Checklist before publishing a build: `VITE_ENABLE_LOCAL` unset; `VITE_LOGS_FROM_BLOCK` set to the
   deployment block; RPC URLs set and listed in `connect-src`; `npm run sync -- --check` clean;
   `grep -rE "127\.0\.0\.1|localhost:8545" dist/` and `grep -ri "local test account" dist/` empty;
-  the headers above verified on the live origin.
+  no inline script or style in `index.html`. `npm run site` checks all of these and exits with an
+  error if one fails. The last item is yours: the headers above, verified on the live origin.
 
 ## Reviewing a transaction
 

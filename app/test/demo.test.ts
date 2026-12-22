@@ -1,21 +1,35 @@
 // The demo simulator must follow the contracts' rules, through the same maths module as the live path.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEther } from "viem";
-import { DEMO_CLIENT, DEMO_COLLECTION, DEMO_DEPLOYMENT as d, baseAfterSale, demoNow, demoBidFills, demoCurveRestarts, demoOwnedTokens, demoReads, demoWrite, resetDemo } from "../src/demo/sim";
+import { DEMO_CLIENT, DEMO_COLLECTION, DEMO_DEPLOYMENT as d, DEMO_USER, PLEDGE_NOTICE, demoBidClimbs, demoBidFills, demoNow, demoOutsideSales, demoOwnedTokens, demoReads, demoWrite, resetDemo } from "../src/demo/sim";
 import { claimRaffleCall, releaseToPlayersCall, requestUnlockRoundCall, sampleFloorCall } from "../src/lib/calls";
 import { sampledToday } from "../src/lib/reads";
-import { drawChanceBps, requiredFloor, requiredFloorBps } from "../src/viz/curves";
+import { afterSale, drawChanceBps, ENGINE, requiredFloor, requiredFloorBps, VAULT } from "../src/viz/curves";
 import { buyCall, startAuctionCall, unlockCall, buyLotteryTicketsCall, claimMarketCall, createMarketCall, drawRaffleCall, placeBetCall, playCall, resolveMarketCall, sellCall, spinCall, acceptOfferCall, flushPointsCall } from "../src/lib/calls";
+import { configureBidCall, createPledgeCall, depositCall, flushPledgeCall, lockPledgeCall, sellBySendingCall, setPledgeCall } from "../src/lib/calls";
 import { diceQuote, recomputeBet, slotsExposure, gameExposure } from "../src/lib/gameMath";
-import { maxGameWager, readFloorBid, readGames, readOverview, readUserBets } from "../src/lib/reads";
+import { maxGameWager, readFloorBid, readGames, readOverview, readOwnedTokens, readPledges, readSale, readUserBets } from "../src/lib/reads";
 
 const ETH = parseEther("1");
 const DAY = 86_400;
 
+/** Send a transaction to the simulator and let its fake timers run: throws what the demo refuses. */
+const write = async (call: Parameters<typeof demoWrite>[0]) => {
+  const outcome = demoWrite(call).then(
+    () => undefined,
+    (error: Error) => error,
+  );
+  await vi.advanceTimersByTimeAsync(400);
+  const error = await outcome;
+  if (error) throw error;
+};
+/** Simulated seconds as fake-timer milliseconds (the demo runs 600 times faster). */
+const sim = (seconds: number) => vi.advanceTimersByTimeAsync(Math.ceil((seconds * 1000) / 600));
+
 describe("demo simulator", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetDemo();
+    resetDemo({ outsideSales: false }); // no royalties arriving in the middle of the sums below
   });
 
   it("keeps the other traders' offers standing as demo time runs on", async () => {
@@ -28,16 +42,6 @@ describe("demo simulator", () => {
       expect(offer.expiry).toBeGreaterThan(nowSec); // none shows as expired
     }
   });
-
-  const write = async (call: Parameters<typeof demoWrite>[0]) => {
-    const outcome = demoWrite(call).then(
-      () => undefined,
-      (error: Error) => error,
-    );
-    await vi.advanceTimersByTimeAsync(400);
-    const error = await outcome;
-    if (error) throw error;
-  };
 
   it("is reached through the ordinary read functions", async () => {
     const games = await readGames(DEMO_CLIENT, d, DEMO_COLLECTION);
@@ -95,7 +99,7 @@ describe("demo simulator", () => {
     // gets the points for half of what reached the budget, the buyer for the rest. Pending until activated.
     expect(demoReads.floorBid().budget).toBe(start.floorBid.budget + parseEther("0.018"));
     expect(demoReads.points()).toEqual({ active: 0n, pending: parseEther("22.5") });
-    expect(demoReads.overview().totalPoints).toBe(start.totalPoints + parseEther("22.5"));
+    expect(demoReads.overview().totalPoints).toBe(start.totalPoints! + parseEther("22.5"));
     await write(flushPointsCall(d, d.owner));
     expect(demoReads.points()).toEqual({ active: parseEther("22.5"), pending: 0n });
 
@@ -104,8 +108,8 @@ describe("demo simulator", () => {
     await write(sellCall(d, DEMO_COLLECTION, 2n, 0n));
     const paid = demoReads.balance() - balance;
     expect(paid).toBeGreaterThanOrEqual(bid);
-    // the next climb starts one step (15% in the demo, the AddCollection default) below the sale
-    expect(demoReads.floorBid().basePrice).toBe((paid * 8_500n) / 10_000n);
+    // the climb goes on one step (15% in the demo, the AddCollection default) below the sale
+    expect(demoReads.floorBid()).toMatchObject({ basePrice: (paid * 8_500n) / 10_000n, fromPrice: (paid * 8_500n) / 10_000n });
     const vault = demoReads.holdings().holdings;
     expect(vault[0]).toMatchObject({ tokenId: 2n, purchasePrice: paid, status: 1, players: false, picked: false, canUnlock: false });
     // a holding takes no part in the unlock draw for its first 90 days
@@ -140,8 +144,8 @@ describe("demo simulator", () => {
     await write(sellCall(d, DEMO_COLLECTION, token, 0n));
     // the seller is paid what the budget holds, not what the curve says
     expect(demoReads.balance() - before).toBe(bid.budget);
-    // the next base is one step below the sale (the sale was above the old base less three steps)
-    expect(demoReads.floorBid().basePrice).toBe(baseAfterSale(bid.budget, bid.basePrice, 1_500));
+    // the next climb is one step below the sale (the sale was above the old base less three steps)
+    expect(demoReads.floorBid()).toMatchObject(afterSale(bid.budget, bid.basePrice, 1_500));
     expect(demoReads.floorBid().basePrice).toBe((bid.budget * 8_500n) / 10_000n);
     expect(demoBidFills().at(-1)).toMatchObject({ price: bid.budget, tokenId: token });
 
@@ -150,55 +154,92 @@ describe("demo simulator", () => {
     await expect(write(sellCall(d, DEMO_COLLECTION, demoOwnedTokens()[0], 0n))).rejects.toThrow(/nothing to bid with/);
   });
 
-  it("floor bid: a thin sale pulls the base down by at most three steps, and a bid below the minimum is no bid", async () => {
-    // BuybackEngine.sell: anchor = max(price, base * (1 - 3 * stepDown)); new base = anchor * (1 - stepDown)
-    const base = parseEther("1");
-    expect(baseAfterSale(parseEther("1.2"), base, 1_500)).toBe(parseEther("1.02")); // an ordinary sale: one step below it
-    expect(baseAfterSale(parseEther("0.7"), base, 1_500)).toBe(parseEther("0.595")); // still above base less three steps (0.55)
-    expect(baseAfterSale(parseEther("0.1"), base, 1_500)).toBe(parseEther("0.4675")); // floored at three steps, then one more
-    expect(baseAfterSale(parseEther("0.1"), base, 4_000)).toBe(parseEther("0.06")); // three steps are more than the whole base: the sale is the anchor
-    expect(baseAfterSale(1n, 1n, 9_999)).toBe(1n); // never below 1 wei
-
-    await thinBudget();
-    await write(sellCall(d, DEMO_COLLECTION, demoOwnedTokens()[0], 0n)); // empties the budget
-    await write(playCall(d, DEMO_COLLECTION, 9_500, parseEther("0.5"))); // a 0.01 ETH edge: half stays in the bankroll, and 0.0045 of the rest reaches the budget
-    await vi.advanceTimersByTimeAsync(2_000);
-    const bid = demoReads.floorBid();
-    // BuybackEngine.minBidOf: a tenth of the base the curve stands at, so it follows the base down
-    expect(bid.minBid).toBe(bid.basePrice / 10n);
-    expect(bid.minBid).toBeLessThan(parseEther("0.09"));
-    expect(bid.currentBid).toBe(parseEther("0.0045"));
-    // below the minimum: the bid cannot be sold into
-    expect(bid.isFillable).toBe(false);
-    await expect(write(sellCall(d, DEMO_COLLECTION, demoOwnedTokens()[0], 0n))).rejects.toThrow(/below the collection's minimum bid of 0\.08\d* ETH/);
-  });
-
-  it("floor bid: the curve restarts when money reaches a budget that could not cover it", async () => {
+  it("floor bid: money that reaches an empty or thin budget never makes the bid jump", async () => {
     await thinBudget();
     const stale = demoReads.floorBid();
     expect(stale.budget).toBeLessThan(stale.curvePrice);
-    expect(stale.curvePrice).toBeGreaterThan(stale.basePrice);
-    expect(demoCurveRestarts()).toEqual([]);
+    const climbs = demoBidClimbs().length;
 
-    // auction proceeds arrive in a lump: the rise that built up meanwhile is discarded
+    // auction proceeds arrive in a lump: the bid was the budget, and it climbs on from there
     const auction = demoReads.holdings().holdings.find((h) => h.auction)!;
     await write(buyCall(d, auction.id, auction.auction!.currentPrice));
     const fresh = demoReads.floorBid();
-    expect(demoCurveRestarts()).toHaveLength(1);
-    expect(fresh.lastReset).toBe(demoCurveRestarts()[0]);
-    // the bid until then was the budget: the curve restarts from there if that is above the base, so
-    // money arriving never lowers the bid
-    const restartBase = stale.budget > stale.basePrice ? stale.budget : stale.basePrice;
-    expect(fresh.basePrice).toBe(restartBase);
-    expect(fresh.curvePrice).toBeGreaterThanOrEqual(restartBase); // climbing again from there
-    expect(fresh.curvePrice).toBeGreaterThanOrEqual(stale.currentBid);
-    expect(fresh.curvePrice).toBeLessThan(stale.curvePrice);
-    expect(fresh.currentBid).toBe(fresh.curvePrice);
+    expect(fresh.budget).toBeGreaterThan(stale.budget + parseEther("1"));
+    expect(demoBidClimbs()).toHaveLength(climbs + 1);
+    expect(demoBidClimbs().at(-1)!.end).toEqual({ time: fresh.lastReset, kind: "money" });
+    expect(fresh.fromPrice).toBe(stale.budget);
+    expect(fresh.basePrice).toBe(stale.budget > stale.basePrice ? stale.budget : stale.basePrice);
+    expect(fresh.currentBid).toBeGreaterThanOrEqual(stale.currentBid);
+    expect(fresh.currentBid).toBeLessThan((stale.currentBid * 102n) / 100n);
 
-    // a budget that already covers the curve grows without a restart
+    // a budget that already covers the climb grows without touching it
     await write(spinCall(d, DEMO_COLLECTION, parseEther("0.01")));
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(demoCurveRestarts()).toHaveLength(1);
+    expect(demoBidClimbs()).toHaveLength(climbs + 1);
+  });
+
+  it("floor bid: out of money is no bid, and the next money starts it from almost nothing", async () => {
+    await thinBudget();
+    await write(sellCall(d, DEMO_COLLECTION, demoOwnedTokens()[0], 0n)); // empties the budget
+    await sim(3 * DAY);
+    expect(demoReads.floorBid()).toMatchObject({ budget: 0n, currentBid: 0n, isFillable: false });
+
+    await write(depositCall(d, DEMO_COLLECTION, 2n * ETH));
+    const bid = demoReads.floorBid();
+    expect(bid).toMatchObject({ budget: 2n * ETH, fromPrice: ENGINE.MIN_PRICE, isFillable: true });
+    expect(bid.currentBid).toBeLessThan(ENGINE.MIN_PRICE * 2n);
+    // it doubles every six hours and is back at its base within a few days
+    await sim(6 * 3_600);
+    expect(demoReads.floorBid().currentBid).toBeGreaterThanOrEqual(ENGINE.MIN_PRICE * 2n);
+    await sim(4 * DAY);
+    expect(demoReads.floorBid().currentBid).toBeGreaterThanOrEqual(bid.basePrice);
+  });
+
+  it("floor bid: new terms never raise it, lowering it starts it from the bottom, and a pause stops it", async () => {
+    const standing = demoReads.floorBid();
+    const terms = { maxPrice: 6n * ETH, growthBpsPerDay: 1_000, stepDownBps: 1_500 };
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: 4n * ETH }));
+    const raised = demoReads.floorBid();
+    expect(raised.basePrice).toBe(4n * ETH);
+    expect(raised.currentBid).toBeGreaterThanOrEqual(standing.currentBid);
+    expect(raised.currentBid).toBeLessThan((standing.currentBid * 102n) / 100n);
+    expect(demoBidClimbs().at(-1)!.end.kind).toBe("terms");
+
+    // a drop after a sale that is smaller than before is a way to be paid more for the next token
+    const state = demoReads.floorBid().currentBid;
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: 4n * ETH, stepDownBps: 1_600 }));
+    expect(demoReads.floorBid().currentBid).toBeGreaterThanOrEqual(state);
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: 4n * ETH }));
+    expect(demoReads.floorBid().fromPrice).toBe(ENGINE.MIN_PRICE);
+    // and so is a base below the bid a way to dip it
+    await sim(4 * DAY);
+    expect(demoReads.floorBid().currentBid).toBeGreaterThan(parseEther("0.2"));
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: parseEther("0.2") }));
+    expect(demoReads.floorBid().fromPrice).toBe(ENGINE.MIN_PRICE);
+
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: parseEther("0.2") }, false));
+    expect(demoReads.floorBid()).toMatchObject({ active: false, currentBid: 0n, isFillable: false });
+    await expect(write(sellCall(d, DEMO_COLLECTION, 1n, 0n))).rejects.toThrow(/not active/);
+    // opened again, it starts from almost nothing: pausing is not a way to set a price
+    await write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: 4n * ETH }));
+    expect(demoReads.floorBid().fromPrice).toBe(ENGINE.MIN_PRICE);
+
+    await expect(write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: ENGINE.MIN_PRICE - 1n }))).rejects.toThrow(/Invalid bid/);
+    await expect(write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: 7n * ETH }))).rejects.toThrow(/Invalid bid/);
+    await expect(write(configureBidCall(d, DEMO_COLLECTION, { ...terms, basePrice: ETH, stepDownBps: 5_001 }))).rejects.toThrow(/Invalid bid/);
+  });
+
+  it("selling by sending: one transaction, with the lowest accepted price attached", async () => {
+    expect(await readOwnedTokens(DEMO_CLIENT, DEMO_COLLECTION, DEMO_USER)).toEqual([1n, 2n, 3n, 4n, 5n, 6n]);
+    expect(await readSale(DEMO_CLIENT, d, DEMO_COLLECTION, DEMO_USER, 3n)).toMatchObject({ owned: true, route: "send" });
+    const bid = demoReads.floorBid().currentBid;
+    await expect(write(sellBySendingCall(d, DEMO_COLLECTION, DEMO_USER, 3n, 2n * bid))).rejects.toThrow(/below your minimum/);
+    const before = demoReads.balance();
+    await write(sellBySendingCall(d, DEMO_COLLECTION, DEMO_USER, 3n, bid));
+    expect(demoReads.balance() - before).toBeGreaterThanOrEqual(bid);
+    expect(await readOwnedTokens(DEMO_CLIENT, DEMO_COLLECTION, DEMO_USER)).toEqual([1n, 2n, 4n, 5n, 6n]);
+    // a token sent without a price would be a gift; the engine refuses it, and so does the demo
+    await expect(write({ ...sellBySendingCall(d, DEMO_COLLECTION, DEMO_USER, 4n, bid), args: [DEMO_USER, d.buybackEngine, 4n, "0x"] })).rejects.toThrow(/must carry the lowest price/);
   });
 
   it("games: a wager is capped against the bankroll as well as by exposure", async () => {
@@ -230,7 +271,7 @@ describe("demo simulator", () => {
     await vi.advanceTimersByTimeAsync(((10 * DAY) / 3 / 600 + 2) * 1_000);
     await write(resolveMarketCall(d, seeded.id));
     const resolved = demoReads.markets().markets.find((m) => m.id === seeded.id)!;
-    const end = (await readOverview(DEMO_CLIENT, d, DEMO_COLLECTION)).pushFloor;
+    const end = (await readOverview(DEMO_CLIENT, d, DEMO_COLLECTION)).pushFloor!;
     const endPrice = end.ok ? end.price : 0n;
     const move = endPrice > resolved.startPrice ? endPrice - resolved.startPrice : resolved.startPrice - endPrice;
     const inBand = move * 10_000n < resolved.startPrice * 200n;
@@ -284,7 +325,10 @@ describe("demo simulator", () => {
     const after = demoReads.holdings().holdings.find((h) => h.id === before.id)!.auction!;
     // the floor is 1 ETH and the vault paid 0.8: the reserve is 130% of that, and it opens at 16 times it
     expect(after).toMatchObject({ endPrice: parseEther("1.04"), startPrice: parseEther("16.64"), atReserve: false });
-    expect(after.startTime).toBeGreaterThan(before.auction!.startTime);
+    // announced a day ahead (Vault.AUCTION_NOTICE): until then the price stands and nobody can buy
+    expect(after.startTime - demoReads.chainTime()).toBeGreaterThan(VAULT.AUCTION_NOTICE - 600);
+    expect(after.currentPrice).toBe(after.startPrice);
+    await expect(write(buyCall(d, before.id, after.startPrice))).rejects.toThrow(/Too early: possible from/);
     // a holding today's draw did not pick stays locked
     const locked = demoReads.holdings().holdings.find((h) => h.status === 1 && !h.players && !h.picked)!;
     await expect(write(unlockCall(d, locked.id))).rejects.toThrow(/Unlock conditions are not met/);
@@ -294,8 +338,6 @@ describe("demo simulator", () => {
     const vault = () => demoReads.holdings();
     const holding = (id: bigint) => vault().holdings.find((h) => h.id === id)!;
     const collection = () => vault().collections[DEMO_COLLECTION.toLowerCase()];
-    /** Simulated seconds as fake-timer milliseconds (the demo runs 600 times faster). */
-    const sim = (seconds: number) => vi.advanceTimersByTimeAsync(Math.ceil((seconds * 1000) / 600));
 
     it("starts with a month of floor samples and this morning's draw, which picked an old holding that the floor and the cap allow", () => {
       const v = vault();
@@ -383,6 +425,104 @@ describe("demo simulator", () => {
       await sim(won.claimableAt - demoReads.chainTime());
       await write(claimRaffleCall(d, 1n));
       expect(demoReads.raffles().raffles.find((r) => r.id === 1n)!.status).toBe(4);
+    });
+  });
+});
+
+describe("pledges in the demo", () => {
+  const own = () => demoReads.pledges().pledges.find((p) => p.receivesRoyalty)!;
+
+  describe("with nothing sold elsewhere", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      resetDemo({ outsideSales: false });
+    });
+
+    it("splits what arrived, the pledged share to the budget and the rest to the project", async () => {
+      const seen = await readPledges(DEMO_CLIENT, d, DEMO_COLLECTION, DEMO_USER);
+      expect(seen).toMatchObject({ count: 2, collectionOwner: DEMO_USER, userIsSteward: true });
+      const before = { pledge: own(), budget: demoReads.floorBid().budget, balance: demoReads.balance() };
+      expect(before.pledge).toMatchObject({ bps: 5_000, waiting: { toFloor: parseEther("0.092"), toProject: parseEther("0.092") } });
+      await write(flushPledgeCall(before.pledge.address));
+      expect(demoReads.floorBid().budget).toBe(before.budget + parseEther("0.092"));
+      expect(demoReads.balance()).toBe(before.balance + parseEther("0.092"));
+      expect(own()).toMatchObject({ totalToFloor: parseEther("6.492"), totalToProject: parseEther("6.492"), waiting: { toFloor: 0n, toProject: 0n } });
+      expect(demoReads.activity()[0]).toMatchObject({ module: "Pledge", route: "/pledge" });
+    });
+
+    it("a higher share applies at once; a lower one after 30 days, with the first split after that", async () => {
+      const { address } = own();
+      await write(setPledgeCall(address, 7_500));
+      expect(own()).toMatchObject({ bps: 7_500, next: undefined });
+      // what had arrived was split under the share it arrived under
+      expect(own().totalToFloor).toBe(parseEther("6.492"));
+
+      await write(setPledgeCall(address, 1_000));
+      expect(own()).toMatchObject({ bps: 7_500, next: { bps: 1_000 } });
+      expect(own().next!.at - demoNow()).toBeGreaterThan(PLEDGE_NOTICE - 600);
+      await write(flushPledgeCall(address));
+      expect(own().bps).toBe(7_500);
+      await sim(PLEDGE_NOTICE);
+      expect(own().bps).toBe(7_500); // the notice is over, and the next split still goes by the old share
+      await write(flushPledgeCall(address));
+      expect(own()).toMatchObject({ bps: 1_000, next: undefined });
+    });
+
+    it("a locked share cannot be lowered, a lock takes back an announced lowering and never gets shorter", async () => {
+      const { address } = own();
+      await write(setPledgeCall(address, 1_000));
+      const until = demoNow() + 365 * DAY;
+      await write(lockPledgeCall(address, until));
+      expect(own()).toMatchObject({ bps: 5_000, next: undefined, lockedUntil: until });
+      await expect(write(setPledgeCall(address, 4_000))).rejects.toThrow(/locked/);
+      await expect(write(lockPledgeCall(address, until - DAY))).rejects.toThrow(/never shortened/);
+      await write(setPledgeCall(address, 10_000));
+      expect(own().bps).toBe(10_000);
+    });
+
+    it("only whoever controls a pledge can change it", async () => {
+      const supporter = demoReads.pledges().pledges.find((p) => !p.byOwner)!;
+      await expect(write(setPledgeCall(supporter.address, 1))).rejects.toThrow(/Only the account that controls this pledge/);
+      await expect(write(lockPledgeCall(supporter.address, demoNow() + DAY))).rejects.toThrow(/Only the account that controls this pledge/);
+      await expect(write(createPledgeCall(d, DEMO_COLLECTION, 0, 0))).rejects.toThrow(/between 0\.01% and 100%/);
+    });
+  });
+
+  describe("with sales on other marketplaces", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      resetDemo();
+    });
+
+    it("every sale elsewhere pays its royalty into the pledge, and the keeper splits it once a day", async () => {
+      const start = own();
+      const waiting = (p: typeof start) => p.waiting.toFloor + p.waiting.toProject;
+      const arrived = (p: typeof start) => waiting(p) + p.totalToFloor + p.totalToProject;
+      const budget = demoReads.floorBid().budget;
+      await sim(DAY + 60); // twelve sales, and one evening round of the keeper
+      const sales = demoOutsideSales();
+      expect(sales).toHaveLength(12);
+      for (const sale of sales) {
+        expect(sale.royalty).toBe((sale.price * 500n) / 10_000n);
+        expect(sale.price).toBeGreaterThan(parseEther("0.96"));
+        expect(sale.price).toBeLessThan(parseEther("1.17"));
+      }
+      const after = own();
+      expect(arrived(after) - arrived(start)).toBe(sales.reduce((sum, sale) => sum + sale.royalty, 0n));
+      expect(after.totalToFloor).toBeGreaterThan(start.totalToFloor);
+      // half of it, and all of that half, is in the budget
+      expect(demoReads.floorBid().budget - budget).toBe(after.totalToFloor - start.totalToFloor);
+      expect(after.totalToFloor - start.totalToFloor).toBe(after.totalToProject - start.totalToProject);
+    });
+
+    it("a new pledge becomes the payout address", async () => {
+      await write(createPledgeCall(d, DEMO_COLLECTION, 10_000, 0));
+      const created = own();
+      expect(created).toMatchObject({ bps: 10_000, byOwner: true, totalToFloor: 0n });
+      expect(demoReads.pledges().count).toBe(3);
+      await sim(4 * 3_600);
+      expect(own().waiting.toFloor).toBeGreaterThan(0n);
+      expect(own().waiting.toProject).toBe(0n);
     });
   });
 });

@@ -1,4 +1,4 @@
-// The flywheel as a system diagram: fees flow in from trading and games, pool in a per-collection
+// The flywheel as a system diagram: pledged royalties and fees flow in, pool in a per-collection
 // budget, fuel the rising bid, a holder sells into it, the token locks in the vault and leaves by
 // auction (proceeds back to the budget) or raffle. One component, three layouts; the landing page
 // drives it with its explainer model, the overview with the protocol's real numbers.
@@ -8,8 +8,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, type KeyboardEvent } from "react";
 import { clamp, easeInOut, pageHidden, prefersReducedMotion } from "./motion";
 
-export type FlyNode = "trading" | "games" | "more" | "budget" | "bid" | "holder" | "vault" | "auction" | "raffle";
-export type FlyFlow = "trade" | "games" | "more" | "fuel" | "pay" | "deposit" | "toAuction" | "proceeds" | "toRaffle";
+/** Where a budget's money comes from. Royalties reach every deployment; the others depend on what is deployed. */
+export type FlySource = "royalties" | "trading" | "games" | "more";
+export type FlyNode = FlySource | "budget" | "bid" | "holder" | "vault" | "auction" | "raffle";
+export type FlyFlow = "royalty" | "trade" | "games" | "more" | "fuel" | "pay" | "deposit" | "toAuction" | "proceeds" | "toRaffle";
 export type FlyLayout = "wide" | "tall" | "strip";
 
 export type FlyTile = { key: string; state: "locked" | "unlocked" | "auction" };
@@ -17,14 +19,13 @@ export type FlyTile = { key: string; state: "locked" | "unlocked" | "auction" };
 export type FlyData = {
   /** ETH in the collection's buyback budget. */
   budget: number;
-  /** What a seller is paid: the curve, or the budget when it holds less. */
+  /** What a seller is paid: the climb, or the budget when it holds less. */
   bid: number;
-  /** Where the bid curve stands, whatever the budget can pay. */
+  /** Where the climb stands, whatever the budget can pay. */
   curve: number;
+  /** It doubles every six hours up to the base, and climbs slowly from there to the cap. */
   bidBase: number;
   bidCap: number;
-  /** No buyback below this. */
-  minBid?: number;
   /** What the vault holds now (released holdings are not in it). */
   tiles: FlyTile[];
   /** A holding on auction, if any: where its price is between its opening price and its reserve. */
@@ -42,8 +43,10 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Side = "l" | "r" | "t" | "b";
 type Anchor = [FlyNode, Side, number?];
 type LayoutSpec = { width: number; height: number; nodes: Record<FlyNode, Rect>; flows: Record<FlyFlow, [Anchor, Anchor]>; small: boolean };
+/** A layout without royalties: `layoutFor` places the sources, royalties first. */
+type Drawn = Omit<LayoutSpec, "nodes" | "flows"> & { nodes: Omit<LayoutSpec["nodes"], "royalties">; flows: Omit<LayoutSpec["flows"], "royalty"> };
 
-const LAYOUTS: Record<FlyLayout, LayoutSpec> = {
+const LAYOUTS: Record<FlyLayout, Drawn> = {
   wide: {
     width: 760,
     height: 560,
@@ -127,6 +130,39 @@ const LAYOUTS: Record<FlyLayout, LayoutSpec> = {
   },
 };
 
+export const ALL_SOURCES: readonly FlySource[] = ["royalties", "trading", "games", "more"];
+const SOURCE_FLOW: Record<FlySource, FlyFlow> = { royalties: "royalty", trading: "trade", games: "games", more: "more" };
+
+/** The drawn layout with the sources this deployment has, royalties first. */
+export function layoutFor(layout: FlyLayout, sources: readonly FlySource[] = ALL_SOURCES): LayoutSpec {
+  const drawn = LAYOUTS[layout];
+  const shown = ALL_SOURCES.filter((source) => sources.includes(source));
+  const { trading, budget } = drawn.nodes;
+  const nodes = { ...drawn.nodes, royalties: trading };
+  const flows: LayoutSpec["flows"] = { ...drawn.flows, royalty: drawn.flows.trade };
+  if (layout === "tall") {
+    // One row above the budget, shared out evenly. The lines enter it in the order of the boxes, so none cross.
+    const gap = 7;
+    const w = (drawn.width - 2 * trading.x - (shown.length - 1) * gap) / shown.length;
+    shown.forEach((source, i) => {
+      const x = trading.x + i * (w + gap);
+      const entry = (i + 0.5) / shown.length;
+      const straight = (budget.x + budget.w * entry - x) / w;
+      nodes[source] = { ...trading, x, w };
+      flows[SOURCE_FLOW[source]] = [[source, "b", clamp(straight, 0.14, 0.86)], ["budget", "t", entry]];
+    });
+    return { ...drawn, nodes, flows };
+  }
+  const gap = 14;
+  const total = shown.length * trading.h + (shown.length - 1) * gap;
+  const top = Math.max(trading.y, budget.y + budget.h / 2 - total / 2);
+  shown.forEach((source, i) => {
+    nodes[source] = { ...trading, y: top + i * (trading.h + gap) };
+    flows[SOURCE_FLOW[source]] = [[source, "r"], ["budget", "l", (i + 0.5) / shown.length]];
+  });
+  return { ...drawn, nodes, flows };
+}
+
 const NORMAL: Record<Side, [number, number]> = { l: [-1, 0], r: [1, 0], t: [0, -1], b: [0, 1] };
 
 function anchorPoint(nodes: Record<FlyNode, Rect>, [node, side, frac = 0.5]: Anchor): [number, number] {
@@ -148,21 +184,23 @@ export function flowPath(spec: LayoutSpec, flow: FlyFlow): string {
   return `M${x0},${y0} C${x0 + nx0 * reach},${y0 + ny0 * reach} ${x1 + nx1 * reach},${y1 + ny1 * reach} ${x1},${y1}`;
 }
 
-const FLOW_TARGET: Record<FlyFlow, FlyNode> = { trade: "budget", games: "budget", more: "budget", fuel: "bid", pay: "holder", deposit: "vault", toAuction: "auction", proceeds: "budget", toRaffle: "raffle" };
-const FLOW_KIND: Record<FlyFlow, "eth" | "nft"> = { trade: "eth", games: "eth", more: "eth", fuel: "eth", pay: "eth", deposit: "nft", toAuction: "nft", proceeds: "eth", toRaffle: "nft" };
+const FLOW_TARGET: Record<FlyFlow, FlyNode> = { royalty: "budget", trade: "budget", games: "budget", more: "budget", fuel: "bid", pay: "holder", deposit: "vault", toAuction: "auction", proceeds: "budget", toRaffle: "raffle" };
+const FLOW_KIND: Record<FlyFlow, "eth" | "nft"> = { royalty: "eth", trade: "eth", games: "eth", more: "eth", fuel: "eth", pay: "eth", deposit: "nft", toAuction: "nft", proceeds: "eth", toRaffle: "nft" };
 
-const SOURCE_TEXT: Record<"trading" | "games" | "more", { title: string; sub: string; short: string }> = {
+const SOURCE_TEXT: Record<FlySource, { title: string; sub: string; short: string }> = {
+  royalties: { title: "Royalties", sub: "the pledged share", short: "pledged share" },
   trading: { title: "Trading", sub: "2% of every sale", short: "2% of sales" },
   games: { title: "Games", sub: "half of the 2% edge", short: "½ of 2% edge" },
   more: { title: "Pots, bets, licences", sub: "5% of pots · 3% of winnings", short: "5% · 3%" },
 };
 
 const NODE_LABEL: Record<FlyNode, string> = {
+  royalties: "Royalties: the share a project pledged, from its sales on any marketplace",
   trading: "Trading: the 2% fee on every sale becomes budget, less any project share",
   games: "Games: half of the 2% edge on every wager becomes budget; the bankroll keeps the other half",
   more: "Lottery and raffle pots pay 5%, prediction winnings 3%, licences their price",
   budget: "The collection's buyback budget",
-  bid: "The rising bid",
+  bid: "The bid that climbs until somebody sells",
   holder: "A holder sells into the bid",
   vault: "The vault",
   auction: "The Dutch auction",
@@ -175,6 +213,10 @@ export const Flywheel = forwardRef<
   FlyHandle,
   {
     layout: FlyLayout;
+    /** Which sources to draw (default: all of them). */
+    sources?: readonly FlySource[];
+    /** Whether the vault can also raffle what it releases (default: yes). A core deployment only auctions. */
+    raffle?: boolean;
     data: FlyData;
     /** Nodes to bring forward; the rest recede. Undefined: everything is lit. */
     focus?: readonly FlyNode[];
@@ -185,14 +227,18 @@ export const Flywheel = forwardRef<
     actions?: Partial<Record<FlyNode, string>>;
     label: string;
   }
->(function Flywheel({ layout, data, focus, focusFlows, onNode, actions, label }, handle) {
-  const spec = LAYOUTS[layout];
+>(function Flywheel({ layout, sources = ALL_SOURCES, raffle = true, data, focus, focusFlows, onNode, actions, label }, handle) {
+  const spec = useMemo(() => layoutFor(layout, sources), [layout, sources]);
   const svg = useRef<SVGSVGElement>(null);
   const layer = useRef<SVGGElement>(null);
   const particles = useRef<Particle[]>([]);
   const frame = useRef(0);
   const digits = data.digits ?? 3;
-  const paths = useMemo(() => (Object.keys(spec.flows) as FlyFlow[]).map((flow) => [flow, flowPath(spec, flow)] as const), [spec]);
+  const paths = useMemo(() => {
+    const absent = new Set(ALL_SOURCES.filter((source) => !sources.includes(source)).map((source) => SOURCE_FLOW[source]));
+    if (!raffle) absent.add("toRaffle");
+    return (Object.keys(spec.flows) as FlyFlow[]).filter((flow) => !absent.has(flow)).map((flow) => [flow, flowPath(spec, flow)] as const);
+  }, [spec, sources, raffle]);
 
   const hit = (flow: FlyFlow, labelText?: string) => {
     const root = svg.current;
@@ -309,14 +355,27 @@ export const Flywheel = forwardRef<
   const tank = { x: pad, y: pad + fs.cap + 8, w: n.budget.w - 2 * pad, h: n.budget.h - (pad + fs.cap + 8) - (pad + fs.value + fs.sub + 10) };
   const liquid = tank.h * clamp(level, 0.04, 1);
 
-  // bid mini chart
+  // bid mini chart: a third of the width for the doubling up to the base, the rest for the slow climb to
+  // the cap. Heights are to scale, widths are not: the shape is the rule, the dot is the number.
   const chart = { x: pad, y: pad + fs.cap + fs.value + 14, w: n.bid.w - 2 * pad, h: n.bid.h - (pad + fs.cap + fs.value + 14) - pad };
-  const bidK = data.bidCap > data.bidBase ? clamp((data.curve - data.bidBase) / (data.bidCap - data.bidBase)) : 1;
   const limited = data.budget < data.curve;
-  const bx = chart.x + chart.w * (0.08 + 0.84 * bidK);
-  const by = chart.y + chart.h - chart.h * (0.08 + 0.8 * bidK);
-  const base = { x: chart.x + chart.w * 0.08, y: chart.y + chart.h * 0.92 };
-  const cap = { x: chart.x + chart.w * 0.92, y: chart.y + chart.h * 0.12 };
+  const yOf = (price: number) => chart.y + chart.h * (0.96 - 0.84 * clamp(price / Math.max(data.bidCap, 1e-12)));
+  const start = { x: chart.x + chart.w * 0.04, y: yOf(0) };
+  const base = { x: chart.x + chart.w * 0.34, y: yOf(data.bidBase) };
+  const bend = { x: chart.x + chart.w * 0.26, y: start.y };
+  const cap = { x: chart.x + chart.w * 0.96, y: yOf(data.bidCap) };
+  // the doubling is drawn as a curve whose height goes with t²
+  const t = Math.sqrt(clamp(data.curve / Math.max(data.bidBase, 1e-12)));
+  const on = (a: { x: number; y: number }, b: { x: number; y: number }, k: number) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+  const k = data.bidCap > data.bidBase ? clamp((data.curve - data.bidBase) / (data.bidCap - data.bidBase)) : 1;
+  const point = t < 1 ? on(on(start, bend, t), on(bend, base, t), t) : on(base, cap, k);
+  const held = t < 1 ? on(start, bend, t) : bend;
+  const foot = t < 1 ? point : base;
+  const doubling = `M${start.x},${start.y} Q${held.x},${held.y} ${foot.x},${foot.y}`;
+  const climbed = t < 1 ? doubling : `${doubling} L${point.x},${point.y}`;
+  const ahead = t < 1 ? `M${point.x},${point.y} Q${on(bend, base, t).x},${on(bend, base, t).y} ${base.x},${base.y} L${cap.x},${cap.y}` : `M${point.x},${point.y} L${cap.x},${cap.y}`;
+  const bx = point.x;
+  const by = point.y;
 
   // vault slots
   const cols = spec.small ? 5 : layout === "strip" ? 4 : 6;
@@ -341,14 +400,14 @@ export const Flywheel = forwardRef<
         ))}
       </g>
 
-      {(["trading", "games", "more"] as const).map((node) => (
+      {ALL_SOURCES.filter((node) => sources.includes(node)).map((node) => (
         <g key={node} {...nodeProps(node)}>
           {frameOf(node)}
           <text className="fly-title" x={pad} y={spec.small ? 19 : 27} fontSize={fs.title}>
             {spec.small && node === "more" ? "Pots & bets" : SOURCE_TEXT[node].title}
           </text>
           <text className="fly-sub" x={pad} y={spec.small ? 34 : 46} fontSize={fs.sub}>
-            {spec.small ? SOURCE_TEXT[node].short : SOURCE_TEXT[node].sub}
+            {spec.small && sources.length > 1 ? SOURCE_TEXT[node].short : SOURCE_TEXT[node].sub}
           </text>
         </g>
       ))}
@@ -372,7 +431,7 @@ export const Flywheel = forwardRef<
       <g {...nodeProps("bid")}>
         {frameOf("bid")}
         <text className="fly-cap" x={pad} y={pad + fs.cap} fontSize={fs.cap}>
-          RISING BID
+          CLIMBING BID
         </text>
         <text className="fly-value accent" x={pad} y={pad + fs.cap + fs.value + 3} fontSize={fs.value}>
           {data.bid.toFixed(Math.max(digits, 4))}
@@ -381,20 +440,20 @@ export const Flywheel = forwardRef<
           </tspan>
         </text>
         <text className={limited ? "fly-flag no" : "fly-flag ok"} x={n.bid.w - pad} y={pad + fs.cap} fontSize={fs.cap} textAnchor="end">
-          {data.budget < (data.minBid ?? 1e-18) ? "NO BUYBACK" : limited ? "LIMITED BY BUDGET" : data.curve >= data.bidCap ? "AT ITS CAP" : "RISING"}
+          {data.budget < 0.0001 ? "OUT OF MONEY" : limited ? "LIMITED BY BUDGET" : data.curve >= data.bidCap ? "AT ITS CAP" : t < 1 ? "DOUBLING" : "RISING"}
         </text>
         {limited && (
           <text className="fly-sub warn" x={n.bid.w - pad} y={pad + fs.cap + fs.sub + 5} fontSize={fs.sub} textAnchor="end">
-            curve {data.curve.toFixed(3)}
+            climb {data.curve.toFixed(3)}
           </text>
         )}
         <line className="bid-cap" x1={chart.x} x2={chart.x + chart.w} y1={cap.y} y2={cap.y} />
         <text className="fly-sub" x={chart.x + chart.w} y={cap.y - 4} fontSize={fs.sub - 1} textAnchor="end">
           cap {data.bidCap.toFixed(2)}
         </text>
-        <path className="bid-proj" d={`M${bx},${by} L${cap.x},${cap.y}`} />
-        <path className="bid-area" d={`M${base.x},${base.y} L${bx},${by} L${bx},${chart.y + chart.h} L${base.x},${chart.y + chart.h} Z`} />
-        <path className="bid-line" d={`M${base.x},${base.y} L${bx},${by}`} />
+        <path className="bid-proj" d={ahead} />
+        <path className="bid-area" d={`${climbed} L${bx},${chart.y + chart.h} L${start.x},${chart.y + chart.h} Z`} />
+        <path className="bid-line" d={climbed} />
         <line className="bid-floor" x1={chart.x} x2={chart.x + chart.w} y1={chart.y + chart.h} y2={chart.y + chart.h} />
         <circle className="bid-dot-halo" cx={bx} cy={by} r={spec.small ? 7 : 9} />
         <circle className={limited ? "bid-dot hollow" : "bid-dot"} cx={bx} cy={by} r={spec.small ? 3 : 4} />
@@ -477,15 +536,17 @@ export const Flywheel = forwardRef<
         </text>
       </g>
 
-      <g {...nodeProps("raffle")}>
-        {frameOf("raffle")}
-        <text className="fly-title" x={pad} y={spec.small ? 21 : layout === "strip" ? 24 : 20} fontSize={fs.title}>
-          Raffle
-        </text>
-        <text className="fly-sub" x={spec.small ? 52 : pad} y={spec.small ? 21 : layout === "strip" ? 42 : 36} fontSize={fs.sub}>
-          to points holders
-        </text>
-      </g>
+      {raffle && (
+        <g {...nodeProps("raffle")}>
+          {frameOf("raffle")}
+          <text className="fly-title" x={pad} y={spec.small ? 21 : layout === "strip" ? 24 : 20} fontSize={fs.title}>
+            Raffle
+          </text>
+          <text className="fly-sub" x={spec.small ? 52 : pad} y={spec.small ? 21 : layout === "strip" ? 42 : 36} fontSize={fs.sub}>
+            to points holders
+          </text>
+        </g>
+      )}
 
       <g ref={layer} className="fly-particles" aria-hidden="true" />
     </svg>

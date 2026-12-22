@@ -85,19 +85,21 @@ const slotFor = (collection: Address, slot: bigint): bigint =>
 const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}`;
 
 /**
- * Open a collection's bid at any price, as if it had never been open. On the chain an open bid cannot
- * be raised by hand, so tests that need another price than the seed's put the engine back first.
+ * Put a collection's bid at a base, as if it had climbed there. On the chain nothing but time raises a
+ * bid, and 1 ETH takes more than three days; the raffles and markets of the same chain could not wait
+ * for that. So the terms are set the ordinary way, and then where the climb began is written to the
+ * engine's storage. Returns when it did.
  */
-export async function openBid(owner: Address, engine: Address, collection: Address, base: bigint, max: bigint, growth: number, stepDown: number) {
-  const BIDS = 4n;
-  const OPENS_AT = 9n;
-  const bid = slotFor(collection, BIDS);
-  await client.setStorageAt({ address: engine, index: word(bid), value: word(0n) });
-  await client.setStorageAt({ address: engine, index: word(bid + 1n), value: word(0n) });
+export async function bidAtBase(owner: Address, engine: Address, collection: Address, base: bigint, max: bigint, growth: number, stepDown: number): Promise<number> {
   const receipt = await send(owner, raw(engine, buybackEngineAbi, "configureBid", [collection, base, max, growth, stepDown, true]));
-  // the money was there first, so the engine made it wait a day; these tests are not about that
-  await client.setStorageAt({ address: engine, index: word(slotFor(collection, OPENS_AT)), value: word(0n) });
-  return receipt;
+  const BIDS = 4n;
+  // the second word of a `Bid`: `fromPrice` in its low 128 bits, then `lastReset` and the settings
+  const index = word(slotFor(collection, BIDS) + 1n);
+  const settings = BigInt((await client.getStorageAt({ address: engine, slot: index }))!) >> 128n;
+  await client.setStorageAt({ address: engine, index, value: word((settings << 128n) | base) });
+  const from = await client.readContract({ address: engine, abi: buybackEngineAbi, functionName: "curvePrice", args: [collection] });
+  if (from !== base) throw new Error("BuybackEngine's storage has moved: bidAtBase writes the wrong slot");
+  return timeOf(receipt);
 }
 
 /** Start a new release week for a collection without moving the clock the other tests rely on. */

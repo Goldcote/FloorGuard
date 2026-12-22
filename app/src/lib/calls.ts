@@ -1,9 +1,11 @@
 // Every transaction the UI can send, as plain builders. The tabs pass these to the transaction
 // runner (tx.tsx); test/flows.anvil.test.ts sends the same objects with a local test account.
-import type { Abi, Address } from "viem";
+import { encodeAbiParameters, type Abi, type Address } from "viem";
 import {
   buybackEngineAbi,
   erc721Abi,
+  floorPledgeAbi,
+  floorPledgeFactoryAbi,
   gamesAbi,
   ipLicenseManagerAbi,
   lotteryAbi,
@@ -11,6 +13,7 @@ import {
   mockRandomnessAbi,
   pointsAbi,
   predictionMarketAbi,
+  testCollectionAbi,
   ticketRaffleAbi,
   treasuryAbi,
   vaultAbi,
@@ -87,6 +90,66 @@ export const sellCall = (d: Deployment, collection: Address, tokenId: bigint, mi
   functionName: "sell",
   args: [collection, tokenId, minPrice],
 });
+
+/**
+ * Sell by sending the token to the engine with the lowest acceptable price attached: one transaction,
+ * and no contract is ever approved. Many collections that enforce royalties allow only this way.
+ */
+export const sellBySendingCall = (d: Deployment, collection: Address, seller: Address, tokenId: bigint, minPrice: bigint): Call => ({
+  address: collection,
+  abi: erc721Abi,
+  functionName: "safeTransferFrom",
+  args: [seller, d.buybackEngine, tokenId, encodeAbiParameters([{ type: "uint256" }], [minPrice])],
+});
+
+export type BidTerms = { basePrice: bigint; maxPrice: bigint; growthBpsPerDay: number; stepDownBps: number };
+
+/** Open a collection's floor bid, or change it. For whoever owns the NFT contract. */
+export const configureBidCall = (d: Deployment, collection: Address, bid: BidTerms, active = true): Call => ({
+  address: d.buybackEngine,
+  abi: buybackEngineAbi,
+  functionName: "configureBid",
+  args: [collection, bid.basePrice, bid.maxPrice, bid.growthBpsPerDay, bid.stepDownBps, active],
+});
+
+/** Add ETH to a collection's buyback budget. A gift: it cannot be taken back. */
+export const depositCall = (d: Deployment, collection: Address, amount: bigint): Call => ({
+  address: d.treasury,
+  abi: treasuryAbi,
+  functionName: "deposit",
+  args: [collection],
+  value: amount,
+});
+
+/** Mint free tiles of the test collection (test networks only). */
+export const mintTestTilesCall = (collection: Address, amount: number): Call => ({
+  address: collection,
+  abi: testCollectionAbi,
+  functionName: "mint",
+  args: [BigInt(amount)],
+});
+
+// ---------------------------------------------------------------- pledges
+
+/** `lockedUntil` 0: the share can be lowered with 30 days' notice. */
+export const createPledgeCall = (d: Deployment, collection: Address, pledgeBps: number, lockedUntil: number): Call => ({
+  address: d.floorPledgeFactory,
+  abi: floorPledgeFactoryAbi,
+  functionName: "create",
+  args: [collection, pledgeBps, lockedUntil],
+});
+
+const pledgeCall = (pledge: Address, functionName: string, args: readonly unknown[] = []): Call => ({ address: pledge, abi: floorPledgeAbi, functionName, args });
+
+/** Split what has arrived between the floor and the project. Anyone may. */
+export const flushPledgeCall = (pledge: Address): Call => pledgeCall(pledge, "flush");
+/** A higher share applies at once, a lower one after 30 days. */
+export const setPledgeCall = (pledge: Address, pledgeBps: number): Call => pledgeCall(pledge, "setPledge", [pledgeBps]);
+export const lockPledgeCall = (pledge: Address, until: number): Call => pledgeCall(pledge, "lockPledge", [until]);
+export const acceptPledgeCall = (pledge: Address): Call => pledgeCall(pledge, "acceptProject");
+export const transferPledgeCall = (pledge: Address, to: Address): Call => pledgeCall(pledge, "transferProject", [to]);
+/** Collect the project's part at another address, when the project's own account cannot receive ETH. */
+export const withdrawPledgeCall = (pledge: Address, to: Address): Call => pledgeCall(pledge, "withdraw", [to]);
 
 // ---------------------------------------------------------------- predictions
 

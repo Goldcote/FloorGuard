@@ -23,6 +23,13 @@ export function FloorLine() {
 }
 
 const NAV_ICONS: Record<string, JSX.Element> = {
+  // money falling into a hand that is held out
+  Pledge: (
+    <>
+      <path d="M12 3v7M9 7.500l3 3 3-3" />
+      <path d="M3 14.500h4l2.500 2h4.500a1.500 1.500 0 0 0 0-3M13 16.500l5.500-2.700a1.600 1.600 0 0 1 1.500 2.800L13.500 20.500H8L6 19H3" />
+    </>
+  ),
   Overview: (
     <>
       <path d="M20 12a8 8 0 0 1-13.700 5.600M4 12a8 8 0 0 1 13.700-5.600" />

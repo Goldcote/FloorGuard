@@ -11,6 +11,7 @@ import {
   auctionReachesReserveAt,
   auctionRestartableAt,
   HoldingStatus,
+  isPresent,
   MAX_ITEMS,
   readAuctionPrice,
   readHoldings,
@@ -94,14 +95,15 @@ export function Vault() {
   const clock = useClock();
   const { run } = useTx();
   const query = useRead(["vault"], readHoldings);
-  const licensing = useRead(["licences", user], (c, dep) => readLicensing(c, dep, user));
+  const hasRaffle = !!d && isPresent(d.vaultRaffle);
+  const licensing = useRead(["licences", user], (c, dep) => readLicensing(c, dep, user), !!d && isPresent(d.ipLicenseManager));
   const licenceOf = new Map<string, HoldingLicense>((licensing.data?.holdings ?? []).map((l) => [l.holding.id.toString(), l]));
   const isLocal = LOCAL_ENABLED && chainId === LOCAL_CHAIN_ID;
 
   const unlock = (h: Holding) =>
     void run(`Unlock vault holding #${h.id}`, single("Unlock", unlockCall(d!, h.id)), [
       "Today's draw picked this holding, the 30-day median floor is at the multiple its age requires, and the weekly cap has room.",
-      "Unlocking marks it as unlocked, so the owner can auction or raffle it. No ETH is sent; you pay only the transaction fee.",
+      `Unlocking marks it as unlocked, so it can go to auction${hasRaffle ? " or be raffled" : ""}. No ETH is sent; you pay only the transaction fee.`,
     ]);
   const sample = (collection: Address) =>
     void run("Take today's floor sample", single("Sample the floor", sampleFloorCall(d!, collection)), [
@@ -124,8 +126,8 @@ export function Vault() {
       "No ETH is sent; you pay only the transaction fee.",
     ]);
   const startAuction = (h: Holding) =>
-    void run(`Start auction for holding #${h.id}`, single("Start auction", startAuctionCall(d!, h.id)), [
-      "Starts a falling-price auction for this token far above its reserve, halving every day down to the reserve.",
+    void run(`Announce the auction of holding #${h.id}`, single("Announce the auction", startAuctionCall(d!, h.id)), [
+      `Announces a falling-price auction for this token. It opens in ${duration(VAULT.AUCTION_NOTICE)}, far above its reserve, and halves every day down to the reserve.`,
       "No ETH is sent; you pay only the transaction fee.",
     ]);
   const buy = (h: Holding) => {
@@ -180,7 +182,7 @@ export function Vault() {
     <>
       <PageHead eyebrow="Vault" title="Holdings and auctions">
         What the floor bid bought. From 90 days a holding is in a daily draw no one can predict; once picked, it unlocks if the month's median floor is up to
-        30% above what was paid (less as it ages), within a weekly cap. One purchase in five goes to players after 30 days.
+        30% above what was paid (less as it ages), within a weekly cap. Then it is auctioned, announced a day ahead.
       </PageHead>
       <QueryView query={query} lines={6}>
         {(vault) => {
@@ -286,6 +288,7 @@ export function Vault() {
                     // owner priced by hand only by the owner.
                     const restartAt = auctionRestartableAt(a, auctionHalfLife, auctionRestartDwell);
                     const canRestart = now >= restartAt && (!a.ownerPriced || isOwner);
+                    const opensLater = now < a.startTime;
                     return (
                       <article key={h.id.toString()} className={a.atReserve ? "auction-catch at-reserve" : "auction-catch"}>
                         <header className="catch-head">
@@ -296,7 +299,7 @@ export function Vault() {
                             </h3>
                             <p className="muted small">
                               <Addr address={h.collection} /> · the vault paid {eth(h.purchasePrice, 4)} ETH
-                              {a.ownerPriced && " · priced by the owner"}
+                              {a.ownerPriced && " · its reserve was set by the owner"}
                             </p>
                           </div>
                         </header>
@@ -304,13 +307,19 @@ export function Vault() {
                           <AuctionChart auction={a} halfLife={auctionHalfLife} clock={clock} />
                           <div className="catch-side">
                             <span className="figure-label">
-                              <LiveDot /> Price now
+                              {opensLater ? "Opens at" : <><LiveDot /> Price now</>}
                             </span>
                             <strong className="catch-price">
                               <LivePrice holding={h} halfLife={auctionHalfLife} clock={clock} /> <small>ETH</small>
                             </strong>
                             <p className="muted small">
-                              Opened at {eth(a.startPrice, 4)} ETH and halves every {duration(auctionHalfLife)}.{" "}
+                              {opensLater ? (
+                                <>
+                                  Announced: it opens <Time at={a.startTime} now={now} />, then the price halves every {duration(auctionHalfLife)}.{" "}
+                                </>
+                              ) : (
+                                `Opened at ${eth(a.startPrice, 4)} ETH and halves every ${duration(auctionHalfLife)}. `
+                              )}
                               {a.atReserve ? (
                                 now >= restartAt ? (
                                   "It has reached the reserve and waits there, unsold."
@@ -325,7 +334,7 @@ export function Vault() {
                                 </>
                               )}
                             </p>
-                            <ActionButton className="big catch-btn" onClick={() => buy(h)}>
+                            <ActionButton className="big catch-btn" onClick={() => buy(h)} blocked={opensLater && `It opens ${dateTime(a.startTime)}`}>
                               Catch it
                             </ActionButton>
                             {canRestart && (
@@ -433,19 +442,28 @@ export function Vault() {
                           {state === "unlocked" && (
                             <div className="holding-actions">
                               <ActionButton onClick={() => startAuction(h)} blocked={!isOwner && now < windowEnds && `Only the owner can start it until ${dateTime(windowEnds)}`}>
-                                Start the auction
+                                Announce the auction
                               </ActionButton>
                               <span className="muted small">
-                                Unlocked <Time at={h.unlockedAt} now={now} />. The owner can auction, raffle or relock it; from {dateTime(windowEnds)} anyone can start the auction.
+                                Unlocked <Time at={h.unlockedAt} now={now} />. The owner can {hasRaffle ? "auction, raffle or relock" : "auction or relock"} it; from {dateTime(windowEnds)} anyone can announce the auction.
                               </span>
                             </div>
                           )}
                           {state === "auction" && h.auction && (
                             <p className="small">
-                              On auction at <strong>{eth(h.auction.currentPrice, 4)} ETH</strong>, falling to a reserve of {eth(h.auction.endPrice, 4)} ETH. Catch it above.
+                              {now < h.auction.startTime ? (
+                                <>
+                                  Its auction opens <Time at={h.auction.startTime} now={now} /> at <strong>{eth(h.auction.startPrice, 4)} ETH</strong>
+                                </>
+                              ) : (
+                                <>
+                                  On auction at <strong>{eth(h.auction.currentPrice, 4)} ETH</strong>
+                                </>
+                              )}
+                              , falling to a reserve of {eth(h.auction.endPrice, 4)} ETH.
                             </p>
                           )}
-                          {state === "released" && <p className="muted small">{h.players ? "Went to the players' raffle." : "Left the vault: sold at auction or raffled."}</p>}
+                          {state === "released" && <p className="muted small">{h.players ? "Went to the players' raffle." : hasRaffle ? "Left the vault: sold at auction or raffled." : "Left the vault: sold at auction."}</p>}
 
                           {licence && (
                             <p className="holding-licence small">
@@ -485,19 +503,18 @@ export function Vault() {
                   Why: a fixed date let traders see supply coming, a single oracle reading could be pushed for a moment, and in a falling market most
                   holdings never unlocked at all.
                 </p>
+                {hasRaffle && vault.playersShareBps > 0 && Object.values(vault.collections).some((c) => c.playersShare) && (
+                  <p className="muted">
+                    Where the owner has switched it on, one purchase in {Math.round(10_000 / vault.playersShareBps)} ({bpsPercent(vault.playersShareBps)}) is set aside for players. Such a holding is never
+                    sold: after {duration(VAULT.PLAYERS_LOCK)} anyone can send it to the vault raffle, where points holders can win it.
+                  </p>
+                )}
                 <p className="muted">
-                  {vault.playersShareBps > 0
-                    ? `One purchase in ${Math.round(10_000 / vault.playersShareBps)} (${bpsPercent(vault.playersShareBps)}) is set aside for players. `
-                    : "The players' share is switched off. "}
-                  Such a holding is never sold: after {duration(VAULT.PLAYERS_LOCK)} anyone can send it to the vault raffle, where points holders can win it.
-                </p>
-                <p className="muted">
-                  After unlocking, the owner can auction, raffle or relock a holding; anyone can start the auction once the governance window of{" "}
-                  {duration(governanceWindow)} has passed. An auction opens at {auctionStartMultiple} times its reserve (or the floor at unlock, if higher)
-                  and halves every {duration(auctionHalfLife)} until it reaches the reserve, which is the highest of the floor, the multiple the holding
-                  unlocked at (130% after a governance unlock) and an owner-set minimum. An unsold auction can be restarted once it has rested at the reserve
-                  for {duration(auctionRestartDwell)}. Auctions start far above the market on purpose and fall until someone buys. Proceeds return to the
-                  buyback budget; selling one token brings in about enough to buy one back.
+                  After unlocking, the owner can {hasRaffle ? "auction, raffle or relock" : "auction or relock"} a holding; anyone can announce the auction once the governance window of{" "}
+                  {duration(governanceWindow)} has passed. An auction opens {duration(VAULT.AUCTION_NOTICE)} after it is announced, at {auctionStartMultiple} times its reserve (or the floor at unlock, if
+                  higher), and halves every {duration(auctionHalfLife)} until it reaches the reserve, which is the highest of the floor, the multiple the holding unlocked at (130% after a governance unlock)
+                  and a minimum the collection's steward or the owner may set. An unsold auction can be restarted once it has rested at the reserve for {duration(auctionRestartDwell)}. Auctions start far
+                  above the market on purpose and fall until someone buys. Proceeds return to the buyback budget; selling one token brings in about enough to buy one back.
                 </p>
               </details>
             </>

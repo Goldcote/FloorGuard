@@ -11,9 +11,9 @@ import { useDemoSync, useIsDeployed, useProtocol, useRead } from "./hooks";
 import { decodeError } from "./lib/errors";
 import { eth, points as formatPoints } from "./lib/format";
 import { parseAddress } from "./lib/parse";
-import { readPoints } from "./lib/reads";
+import { isPresent, readPoints } from "./lib/reads";
 import { setSound, soundEnabled, subscribeSound } from "./lib/sound";
-import { GROUPS, href, routesOf, useRoute, type Group, type RoutePath } from "./routes";
+import { groupsOf, href, isAvailable, routesOf, useRoute, type Group, type RoutePath } from "./routes";
 import { useTheme } from "./theme";
 import { TxHistory } from "./tx";
 import { Card, Field, Skeleton } from "./ui";
@@ -26,7 +26,9 @@ const page = <K extends string>(load: () => Promise<Record<K, ComponentType<neve
 
 // Each page is its own chunk, loaded when first opened.
 const PAGES: Record<RoutePath, Page> = {
-  "/": page(() => import("./tabs/Landing"), "Landing"),
+  "/": page(() => import("./landing/Landing"), "Landing"),
+  "/check": page(() => import("./tabs/Check"), "Check"),
+  "/pledge": page(() => import("./tabs/Pledge"), "Pledge"),
   "/app": page(() => import("./tabs/Overview"), "Overview"),
   "/trade/marketplace": page(() => import("./tabs/Marketplace"), "Marketplace"),
   "/trade/floor-bid": page(() => import("./tabs/FloorBid"), "FloorBid"),
@@ -43,8 +45,8 @@ const PAGES: Record<RoutePath, Page> = {
 };
 
 function PointsPill() {
-  const { user } = useProtocol();
-  const query = useRead(["points", user], (client, d) => readPoints(client, d, user!), !!user);
+  const { user, deployment } = useProtocol();
+  const query = useRead(["points", user], (client, d) => readPoints(client, d, user!), !!user && !!deployment && isPresent(deployment.points));
   if (!user || !query.data) return null;
   const { active, pending } = query.data;
   return (
@@ -97,6 +99,7 @@ function DemoBalance() {
 
 /** The section links, with an ink line that slides under the current one. */
 function PrimaryNav({ group }: { group: Group }) {
+  const { deployment } = useProtocol();
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const nav = ref.current;
@@ -111,11 +114,11 @@ function PrimaryNav({ group }: { group: Group }) {
     // the display font arrives after first paint and changes the link widths
     void document.fonts?.ready.then(place);
     return () => window.removeEventListener("resize", place);
-  }, [group]);
+  }, [group, deployment]);
   return (
     <nav className="primary-nav" aria-label="Sections" ref={ref}>
-      {GROUPS.map((name) => (
-        <a key={name} href={href(routesOf(name)[0].path)} className={name === group ? "active" : undefined} aria-current={name === group ? "page" : undefined}>
+      {groupsOf(deployment).map((name) => (
+        <a key={name} href={href(routesOf(name, deployment)[0].path)} className={name === group ? "active" : undefined} aria-current={name === group ? "page" : undefined}>
           <NavIcon name={name} />
           <span>{name}</span>
         </a>
@@ -156,7 +159,7 @@ export function App() {
     if (!local) return;
     const client = config.getClient({ chainId: LOCAL_CHAIN_ID });
     void client
-      .request({ method: "eth_getCode", params: [local.marketplace, "latest"] })
+      .request({ method: "eth_getCode", params: [local.treasury, "latest"] })
       .then((code) => {
         if (!modeWasChosen() && getMode() === "demo" && code && code !== "0x") setMode("live", false);
       })
@@ -166,19 +169,27 @@ export function App() {
   // Each chain (and the demo) has its own demo collection, or none.
   useEffect(() => setCollectionText(deployment?.demoCollection ?? ""), [chainId, deployment]);
   useEffect(() => {
-    document.title = route.path === "/" ? "FloorGuard: fees that buy the floor" : `${route.label} · FloorGuard`;
+    document.title = route.path === "/" ? "FloorGuard: royalties that buy the floor" : `${route.label} · FloorGuard`;
     window.scrollTo(0, 0);
   }, [route]);
 
   const collection = parseAddress(collectionText);
   const landing = route.path === "/";
   const group = route.group as Group;
-  const subRoutes = landing ? [] : routesOf(group as Exclude<Group, "Home">);
+  const subRoutes = landing ? [] : routesOf(group as Exclude<Group, "Home">, deployment);
   const Current = PAGES[route.path];
   const ownHead = "ownHead" in route;
 
+  const offChain = "offChain" in route;
+
   let body;
-  if (landing) {
+  if (offChain) {
+    body = (
+      <Suspense fallback={<Skeleton lines={5} />}>
+        <Current collection={collection as Address} />
+      </Suspense>
+    );
+  } else if (landing) {
     body = (
       <Suspense fallback={<div className="landing-fallback" aria-busy="true" />}>
         <Current collection={(collection ?? "0x0000000000000000000000000000000000000000") as Address} />
@@ -229,6 +240,17 @@ export function App() {
         )}
       </Card>
     );
+  } else if (!isAvailable(route, deployment)) {
+    body = (
+      <Card title="Not part of this deployment">
+        <p>
+          The contracts on this chain are FloorGuard's core: floor bids, pledges and the vault. {route.label} is an optional part that was left out here.
+        </p>
+        <a className="btn" href={href("/pledge")}>
+          Go to pledges
+        </a>
+      </Card>
+    );
   } else if (route.needsCollection && !collection) {
     body = (
       <Card title="Choose a collection">
@@ -251,8 +273,9 @@ export function App() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      {/* One slim rail carries both standing notices. They are never hidden, at any width. */}
-      <div className={demo || landing ? "banners rail two" : "banners rail"}>
+      {/* One slim rail carries both standing notices. They are never hidden, at any width. The front page
+          shows real data next to a scene that says it is the demo, so there the second would only confuse. */}
+      <div className={demo && !landing ? "banners rail two" : "banners rail"}>
         <div className="banner" role="alert">
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.400" strokeLinecap="round" strokeLinejoin="round">
             <path d="M12 3 2.500 20h19L12 3Z" />
@@ -260,7 +283,7 @@ export function App() {
           </svg>
           <span>Unaudited experimental software. Do not use with real funds.</span>
         </div>
-        {(demo || landing) && (
+        {demo && !landing && (
           <div className="banner demo" role="status">
             <span>
               Demo: simulated, no real transactions, play money.<span className="rail-extra"> Simulated time runs fast.</span>
@@ -346,6 +369,7 @@ export function App() {
               <span className="sub-nav-none" />
             )}
             {deployment &&
+              !offChain &&
               (demo ? (
                 <>
                   <span className="pill muted demo-collection">Demo collection</span>
@@ -376,7 +400,7 @@ export function App() {
       <main id="main" tabIndex={-1} className={landing ? "landing" : undefined}>
         {/* Keyed by route: each page arrives with a short rise, and leaves no state behind. */}
         <div className="route-view" key={route.path}>
-          {!landing && !ownHead && <h1 className="page-title">{route.label}</h1>}
+          {!landing && !ownHead && isAvailable(route, deployment) && <h1 className="page-title">{route.label}</h1>}
           {body}
         </div>
       </main>
@@ -385,7 +409,7 @@ export function App() {
         <div className="footer-brand">
           <Logo size={22} />
           <Wordmark />
-          <span className="muted small">Fees that buy the floor.</span>
+          <span className="muted small">Royalties that buy the floor.</span>
         </div>
         <p className="muted small">
           FloorGuard is unaudited, experimental software. Nothing here is financial or legal advice, and nothing here
@@ -395,8 +419,8 @@ export function App() {
       </footer>
       {/* Phones get the sections as a thumb-reach bar instead of a second header row. */}
       <nav className="tab-bar" aria-label="Sections">
-        {GROUPS.map((name) => (
-          <a key={name} href={href(routesOf(name)[0].path)} className={name === group ? "active" : undefined} aria-current={name === group ? "page" : undefined}>
+        {groupsOf(deployment).map((name) => (
+          <a key={name} href={href(routesOf(name, deployment)[0].path)} className={name === group ? "active" : undefined} aria-current={name === group ? "page" : undefined}>
             <NavIcon name={name} size={22} />
             <span>{name}</span>
           </a>

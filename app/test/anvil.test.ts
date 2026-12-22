@@ -46,8 +46,10 @@ import {
   claimProjectShareCall,
   claimRaffleCall,
   closeTicketRaffleCall,
+  configureBidCall,
   createMarketCall,
   createTicketRaffleCall,
+  depositCall,
   depositHouseCall,
   drawLotteryCall,
   drawRaffleCall,
@@ -133,9 +135,9 @@ import {
   withSlippage,
 } from "../src/lib/reads";
 import { bidState } from "../src/viz/charts";
-import { auctionPriceAt, baseAfterFill, bidAt, drawChanceBps, payableBid, releaseCap, requiredFloorBps, saleSplit, unlockPrice, VAULT } from "../src/viz/curves";
+import { afterSale, auctionPriceAt, bidAt, bidReachesBaseAt, drawChanceBps, ENGINE, payableBid, releaseCap, requiredFloorBps, saleSplit, unlockPrice, VAULT } from "../src/viz/curves";
 import { readSalesFloors } from "../src/viz/data";
-import { client, DAY, deployment, gained, newReleaseWeek, openBid, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
+import { bidAtBase, client, DAY, deployment, gained, newReleaseWeek, raw, ready, revertOf, send, timeOf, warpTo } from "./anvilHarness";
 
 if (!ready) {
   console.warn("SKIPPED: needs anvil on 127.0.0.1:8545 with Deploy.s.sol and SeedLocal.s.sol run, and `npm run sync`.");
@@ -206,18 +208,20 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       maxPrice: parseEther("1.5"),
       growthBpsPerDay: 1_000,
       stepDownBps: 500,
-      fillCooldown: 0,
-      nextFillAt: 0,
-      // the minimum bid is a tenth of the base
-      minBid: parseEther("0.09"),
+      onHold: false,
+      // every new bid starts here, whatever its base
+      fromPrice: parseEther("0.0001"),
     });
-    // The curve: base + base * 10% * elapsed / 1 day. The 5 ETH budget covers it, so it is the bid.
-    const curve = parseEther("0.9") + (parseEther("0.9") * 1_000n * BigInt(now - bid.lastReset)) / (BPS * BigInt(DAY));
+    expect(ENGINE.MIN_PRICE).toBe(bid.fromPrice);
+    // The seed has just opened it: it is on its way up, doubling every six hours.
+    const climbed = BigInt(now - bid.lastReset);
+    expect(climbed).toBeLessThan(6n * 3_600n);
+    const curve = bid.fromPrice + (bid.fromPrice * climbed) / (6n * 3_600n);
     expect(bid.curvePrice).toBe(curve);
     expect(bid.currentBid).toBe(curve);
     expect(bidAt(bid, now)).toBe(curve); // the mirror the page draws with
     expect(payableBid(bid.curvePrice, bid.budget)).toBe(bid.currentBid);
-    expect(bidState(bid, now)).toBe("rising");
+    expect(bidState(bid, now)).toBe("climbing");
     expect(await readFloorBid(client, d, collection)).toEqual(bid);
     // No floor-type sales yet: the sales oracle reverts and the UI shows the decoded reason.
     expect(overview.salesFloor).toEqual({
@@ -334,7 +338,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(fairness.sources[3].provider).toBe(d.randomness);
     expect(fairness.sources[4].provider).toBe(d.vaultRandomness);
     expect(fairness).toMatchObject({
-      gamesOwner: owner,
+      owner,
       ownerIsContract: false,
       games: { edgeBps: 200n, minBet: parseEther("0.001"), maxExposureBps: 100n, maxTotalExposureBps: 2_000n, refundTimeout: REFUND, maxWagerBps: 100n, bankrollShareBps: 5_000n },
       lottery: { feeBps: 500n, minPot: parseEther("0.05") },
@@ -366,7 +370,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
 
     // A collection the protocol has never seen renders rather than throws.
     const unknown = await readOverview(client, d, "0x000000000000000000000000000000000000dEaD");
-    expect(unknown.floorBid).toMatchObject({ active: false, currentBid: 0n, curvePrice: 0n, minBid: 0n, isFillable: false, budget: 0n });
+    expect(unknown.floorBid).toMatchObject({ active: false, currentBid: 0n, curvePrice: 0n, isFillable: false, budget: 0n });
     expect(bidState(unknown.floorBid, now)).toBe("inactive");
     expect(unknown.marketplaceSupported).toBe(false);
     expect(unknown.pushFloor).toMatchObject({ ok: false, errorName: "NoPrice" });
@@ -488,8 +492,26 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect((await readOpenOffers(client, d)).offers.map((o) => o.id)).toEqual([2n, 1n]);
   });
 
-  it("floor bid: sell at the curve; a thin budget limits the bid, moves the base and restarts the curve", async () => {
+  it("floor bid: the climb is the engine's to the wei, at every corner and up to the cap", async () => {
+    await isolated(async () => {
+      const bid = await readFloorBid(client, d, collection);
+      const climb = bidReachesBaseAt(bid) - bid.lastReset;
+      // 0.0001 to 0.9 ETH: thirteen doublings and a part of the next, a little over three days
+      expect(climb / 3_600).toBeCloseTo(78.59, 1);
+      for (const at of [21_599, 21_600, 21_601, 100_000, 13 * 21_600 - 1, 13 * 21_600, climb - 1, climb, climb + 1, climb + 5 * DAY, climb + 30 * DAY]) {
+        await warpTo(bid.lastReset + at);
+        const seen = await readFloorBid(client, d, collection);
+        expect({ at, curve: seen.curvePrice }).toEqual({ at, curve: bidAt(bid, bid.lastReset + at) });
+      }
+      expect((await readFloorBid(client, d, collection)).curvePrice).toBe(bid.maxPrice);
+    });
+  });
+
+  it("floor bid: sell into it; a thin budget limits it; and neither money nor new terms make it jump", async () => {
+    // The seeded bid has only just opened. From here on it stands at its base, as if it had climbed there.
+    await bidAtBase(owner, d.buybackEngine, collection, parseEther("0.9"), parseEther("1.5"), 1_000, 500);
     const before = await readFloorBid(client, d, collection);
+    expect(bidState(before, await readChainTime(client))).toBe("rising");
     expect(await revertOf(seller, sellCall(d, collection, 3n, 100n * ETH))).toMatchObject({ name: "BidBelowMinimum" });
     // The engine is not approved yet. The NFT's own error bubbles up through the engine and is
     // only decodable because the merged error ABI is appended to the call.
@@ -499,7 +521,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       message: "The contract is not approved to transfer this token.",
     });
 
-    // Same steps as the Sell button.
+    // Same steps as the Sell button, for a collection that has to be approved first.
     const token = await readTokenState(client, collection, 3n, d.buybackEngine);
     expect(token).toEqual({ owner: seller, approved: false });
     await send(seller, approveCall(collection, d.buybackEngine, 3n));
@@ -509,21 +531,17 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     const receipt = await send(seller, sellCall(d, collection, 3n, withSlippage(currentBid, 100n)));
     const paid = await gained(seller, balance, receipt);
     const soldAt = await timeOf(receipt);
-    // Paid the curve at the block of the sale, to the wei: the 5.04 ETH budget covers it.
+    // Paid the climb at the block of the sale, to the wei: the 5.04 ETH budget covers it.
     expect(paid).toBe(parseEther("0.9") + (parseEther("0.9") * 1_000n * BigInt(soldAt - before.lastReset)) / (BPS * BigInt(DAY)));
     expect(paid).toBe(bidAt(before, soldAt));
 
     const after = await readFloorBid(client, d, collection);
     expect(after.budget).toBe(before.budget - paid);
-    // The sale is above the old base, so it is the anchor: the next climb starts one 5% step below it.
-    expect(after.basePrice).toBe((paid * 9_500n) / 10_000n);
-    expect(after.basePrice).toBe(baseAfterFill(paid, before.basePrice, before.stepDownBps));
-    expect(after.lastReset).toBe(soldAt);
+    // The climb goes on one 5% step below the sale, and that is the new base too.
+    expect(after).toMatchObject({ basePrice: (paid * 9_500n) / 10_000n, fromPrice: (paid * 9_500n) / 10_000n, lastReset: soldAt });
+    expect(after).toMatchObject(afterSale(paid, before.basePrice, before.stepDownBps));
     expect(after.curvePrice).toBe(after.basePrice);
     expect(after.currentBid).toBe(after.basePrice);
-    // the minimum bid follows the base: a tenth of it (`minBidBpsOf`, 1000 by default)
-    expect(after.minBid).toBe(after.basePrice / 10n);
-    expect(await client.readContract({ address: d.buybackEngine, abi: buybackEngineAbi, functionName: "minBidBpsOf", args: [collection] })).toBe(1_000n);
     expect(await ownerOf(3n)).toBe(d.vault);
 
     const overview = await readOverview(client, d, collection, seller);
@@ -555,106 +573,105 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(holdings[0].lockedUntil - holdings[0].acquiredAt).toBe(90 * DAY);
     expect(await revertOf(seller, unlockCall(d, 1n))).toMatchObject({ name: "UnlockConditionsNotMet" });
 
-    // --- the bid when the budget cannot pay the curve (on a snapshot of its own)
+    // --- the bid when the budget cannot pay the climb (on a snapshot of its own)
     await isolated(async () => {
       const engine = (functionName: string, args: readonly unknown[]) => raw(d.buybackEngine, buybackEngineAbi, functionName, args);
-      const donate = (amount: bigint) => send(buyer, raw(d.treasury, treasuryAbi, "deposit", [collection], amount));
-      // The owner sets the curve far above what the budget holds.
-      // Raising an open bid by hand is refused, whoever asks.
-      expect(await revertOf(owner, engine("configureBid", [collection, 10n * ETH, 20n * ETH, 1_000, 500, true]))).toMatchObject({ name: "BidCannotJump" });
-      let configured = await timeOf(await openBid(owner, d.buybackEngine, collection, 10n * ETH, 20n * ETH, 1_000, 500));
+      const donate = (amount: bigint) => send(buyer, depositCall(d, collection, amount));
+      // A higher base is climbed to, never set, whoever asks: the bid goes on from where it stood.
+      const raisedAt = await timeOf(await send(owner, configureBidCall(d, collection, { basePrice: 10n * ETH, maxPrice: 20n * ETH, growthBpsPerDay: 1_000, stepDownBps: 500 })));
       let bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({
-        basePrice: 10n * ETH,
-        maxPrice: 20n * ETH,
-        lastReset: configured,
-        curvePrice: 10n * ETH,
-        currentBid: after.budget, // min(curve, budget)
-        budget: after.budget,
-        isFillable: true,
-        minBid: ETH, // a tenth of the new base
-      });
-      expect(bidState(bid, configured)).toBe("budget");
-      expect(payableBid(bidAt(bid, configured), bid.budget)).toBe(bid.currentBid);
+      expect(bid).toMatchObject({ basePrice: 10n * ETH, maxPrice: 20n * ETH, lastReset: raisedAt, fromPrice: bidAt(after, raisedAt) });
+      expect(bid.currentBid).toBe(bid.fromPrice);
+      expect(bidState(bid, raisedAt)).toBe("climbing");
 
-      // A sale is paid the whole budget. It is below the base less three steps (8.5 ETH), so that is
-      // the anchor: the new base is 10 * 85% * 95%.
+      // At that base the climb asks for far more than the budget holds, and the budget is the bid.
+      const atBase = await bidAtBase(owner, d.buybackEngine, collection, 10n * ETH, 20n * ETH, 1_000, 500);
+      bid = await readFloorBid(client, d, collection);
+      expect(bid).toMatchObject({ curvePrice: 10n * ETH, currentBid: after.budget, budget: after.budget, isFillable: true });
+      expect(bidState(bid, atBase)).toBe("budget");
+      expect(payableBid(bidAt(bid, atBase), bid.budget)).toBe(bid.currentBid);
+
+      // A sale is paid the whole budget. It is below the base less three steps (8.5 ETH), so that is what
+      // the new base is a step below: 10 * 85% * 95%. The climb itself goes on a step below the sale.
       await send(seller, approveCall(collection, d.buybackEngine, 4n));
       const sellerBefore = await balanceOf(seller);
       const thin = await send(seller, sellCall(d, collection, 4n, withSlippage(bid.currentBid, 100n)));
       expect(await gained(seller, sellerBefore, thin)).toBe(after.budget);
       bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ budget: 0n, currentBid: 0n, isFillable: false, basePrice: parseEther("8.075"), curvePrice: parseEther("8.075"), minBid: parseEther("0.8075"), lastReset: await timeOf(thin) });
-      expect(bid.basePrice).toBe(baseAfterFill(after.budget, 10n * ETH, 500));
+      const next = { basePrice: parseEther("8.075"), fromPrice: (after.budget * 9_500n) / 10_000n };
+      expect(afterSale(after.budget, 10n * ETH, 500)).toEqual(next);
+      expect(bid).toMatchObject({ ...next, budget: 0n, currentBid: 0n, isFillable: false, curvePrice: next.fromPrice, lastReset: await timeOf(thin) });
       expect(bidState(bid, bid.lastReset)).toBe("empty");
       expect((await readHoldings(client, d)).holdings[0]).toMatchObject({ id: 2n, tokenId: 4n, purchasePrice: after.budget });
       // With nothing in the budget there is no bid (the owner's tokens are approved by the seed).
       expect(await revertOf(owner, sellCall(d, collection, 5n, 0n))).toMatchObject({
         name: "NothingToBid",
-        message: "There is nothing to bid with: the collection's buyback budget holds less than the minimum bid.",
+        message: "There is nothing to bid with: the collection's buyback budget is empty.",
       });
 
-      // Money arrives: the budget could not cover the curve, so the curve restarts. 0.05 ETH is
-      // below the 0.8075 ETH minimum bid: still nothing to sell into.
+      // Money arrives. There was no bid, so it starts from almost nothing, however much arrived.
       let restarted = await timeOf(await donate(parseEther("0.05")));
       bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ budget: parseEther("0.05"), currentBid: parseEther("0.05"), curvePrice: parseEther("8.075"), basePrice: parseEther("8.075"), lastReset: restarted, isFillable: false });
-      expect(bidState(bid, restarted)).toBe("empty");
-      expect(await revertOf(owner, sellCall(d, collection, 5n, 0n))).toMatchObject({ name: "NothingToBid" });
-
-      // The guardian (or the owner) can lower a bid, never raise it.
-      await send(owner, engine("setGuardian", [buyer]));
-      expect(await revertOf(seller, engine("lowerBid", [collection, parseEther("0.2"), 20n * ETH, true]))).toMatchObject({ name: "NotGuardian" });
-      expect(await revertOf(buyer, engine("lowerBid", [collection, 9n * ETH, 20n * ETH, true]))).toMatchObject({ name: "InvalidConfig" });
-      configured = await timeOf(await send(buyer, engine("lowerBid", [collection, parseEther("0.2"), 20n * ETH, true])));
+      expect(bid).toMatchObject({ budget: parseEther("0.05"), basePrice: parseEther("8.075"), fromPrice: ENGINE.MIN_PRICE, currentBid: ENGINE.MIN_PRICE, lastReset: restarted, isFillable: true });
+      expect(bidState(bid, restarted)).toBe("climbing");
+      // Nine doublings later, 54 hours, the climb is past what the budget holds.
+      await warpTo(restarted + 9 * 21_600);
       bid = await readFloorBid(client, d, collection);
-      // The minimum bid came down with the base, to 0.02 ETH: the 0.05 ETH in the budget is a bid again.
-      expect(bid).toMatchObject({ basePrice: parseEther("0.2"), maxPrice: 20n * ETH, lastReset: configured, curvePrice: parseEther("0.2"), currentBid: parseEther("0.05"), minBid: parseEther("0.02"), isFillable: true, active: true });
-      expect(bidState(bid, configured)).toBe("budget");
-      // The owner can set the share: at 30% of the base the minimum is 0.06 ETH and 0.05 is no bid.
-      await send(owner, engine("setMinBid", [collection, 3_000n]));
+      expect(bid).toMatchObject({ curvePrice: parseEther("0.0512"), currentBid: parseEther("0.05") });
+      expect(bidState(bid, restarted + 9 * 21_600)).toBe("budget");
+      // More money: the bid was the budget, and it climbs on from there.
+      restarted = await timeOf(await donate(2n * ETH));
       bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ minBid: parseEther("0.06"), currentBid: parseEther("0.05"), isFillable: false });
-      expect(bidState(bid, configured)).toBe("empty");
-      await send(owner, engine("setMinBid", [collection, 1_000n]));
-
-      // 0.25 ETH in the budget covers the 0.2 ETH curve again (the arrival restarts it once more).
-      restarted = await timeOf(await donate(parseEther("0.2")));
-      bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ budget: parseEther("0.25"), basePrice: parseEther("0.2"), lastReset: restarted, curvePrice: parseEther("0.2"), currentBid: parseEther("0.2"), isFillable: true });
-      expect(bidState(bid, restarted)).toBe("rising");
-      // Five days at +10% a day take the curve to 0.3 ETH; the budget pays 0.25.
-      await warpTo(restarted + 5 * DAY);
-      bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ curvePrice: parseEther("0.3"), currentBid: parseEther("0.25"), isFillable: true });
-      expect(bidAt(bid, restarted + 5 * DAY)).toBe(parseEther("0.3"));
-      expect(bidState(bid, restarted + 5 * DAY)).toBe("budget");
-      // More money: the bid until now was the budget, which is above the base, so the curve
-      // restarts from there. Money arriving never lowers the bid.
-      restarted = await timeOf(await donate(ETH));
-      bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ budget: parseEther("1.25"), basePrice: parseEther("0.25"), lastReset: restarted, curvePrice: parseEther("0.25"), currentBid: parseEther("0.25"), isFillable: true });
-      // A budget that covers the curve grows without a restart.
+      expect(bid).toMatchObject({ budget: parseEther("2.05"), basePrice: parseEther("8.075"), fromPrice: parseEther("0.05"), currentBid: parseEther("0.05"), lastReset: restarted });
+      // A budget that covers the climb grows without touching it.
       await donate(ETH);
       expect((await readFloorBid(client, d, collection)).lastReset).toBe(restarted);
-      // A paused bid reads as inactive.
-      await send(buyer, engine("lowerBid", [collection, parseEther("0.25"), 20n * ETH, false]));
+      // Money that arrives when the budget held more than the base: the base follows, and still no jump.
+      const highAt = await bidAtBase(owner, d.buybackEngine, collection, 3n * ETH, 20n * ETH, 1_000, 500);
+      await warpTo(highAt + DAY);
+      expect(await readFloorBid(client, d, collection)).toMatchObject({ curvePrice: parseEther("3.3"), currentBid: parseEther("3.05") });
+      restarted = await timeOf(await donate(ETH));
+      expect(await readFloorBid(client, d, collection)).toMatchObject({ budget: parseEther("4.05"), basePrice: parseEther("3.05"), fromPrice: parseEther("3.05"), currentBid: parseEther("3.05"), lastReset: restarted });
+
+      // The guardian can lower a bid, at once, and never raise it: of two prices the lower one counts. A bid
+      // that is lowered starts from the bottom, whoever lowers it.
+      await send(owner, engine("setGuardian", [buyer]));
+      expect(await revertOf(seller, engine("lowerBid", [collection, parseEther("0.2"), 20n * ETH]))).toMatchObject({ name: "NotGuardian" });
+      await send(buyer, engine("lowerBid", [collection, 9n * ETH, 30n * ETH]));
+      expect(await readFloorBid(client, d, collection)).toMatchObject({ basePrice: parseEther("3.05"), maxPrice: 20n * ETH });
+      const lowered = await timeOf(await send(buyer, engine("lowerBid", [collection, parseEther("0.2"), 20n * ETH])));
       bid = await readFloorBid(client, d, collection);
-      expect(bid).toMatchObject({ active: false, currentBid: 0n, isFillable: false });
+      expect(bid).toMatchObject({ basePrice: parseEther("0.2"), fromPrice: ENGINE.MIN_PRICE, currentBid: ENGINE.MIN_PRICE, lastReset: lowered, active: true });
+      expect(bidState(bid, lowered)).toBe("climbing");
+      // Up to its new base, and five days at +10% a day from there.
+      await warpTo(bidReachesBaseAt(bid) + 5 * DAY);
+      expect(await readFloorBid(client, d, collection)).toMatchObject({ curvePrice: parseEther("0.3"), currentBid: parseEther("0.3") });
+      // Or pause it. Then not even the collection's owner can open it again, only the protocol's.
+      expect(await revertOf(seller, engine("pauseBid", [collection]))).toMatchObject({ name: "NotGuardian" });
+      await send(buyer, engine("pauseBid", [collection]));
+      bid = await readFloorBid(client, d, collection);
+      expect(bid).toMatchObject({ active: false, onHold: true, currentBid: 0n, isFillable: false });
+      expect(bidState(bid, await readChainTime(client))).toBe("hold");
       expect(await revertOf(owner, sellCall(d, collection, 5n, 0n))).toMatchObject({ name: "InactiveCollection" });
+      const reopen = configureBidCall(d, collection, { basePrice: ETH, maxPrice: 2n * ETH, growthBpsPerDay: 1_000, stepDownBps: 500 });
+      expect(await revertOf(seller, reopen)).toMatchObject({ name: "NotSteward" });
+      await send(owner, raw(collection, testCollectionAbi, "transferOwnership", [seller]));
+      expect(await revertOf(seller, reopen)).toMatchObject({ name: "OnHold", message: "The guardian has paused this bid. Only the protocol's owner can let it run again." });
+      await send(owner, reopen);
+      expect(await readFloorBid(client, d, collection)).toMatchObject({ active: true, onHold: false, currentBid: ENGINE.MIN_PRICE });
     });
     expect(await readFloorBid(client, d, collection)).toMatchObject({ basePrice: after.basePrice, lastReset: soldAt, budget: after.budget });
 
     // --- why the app sends more gas than the node's estimate (lib/gas.ts)
-    // A deposit is estimated while the budget still covers the curve. By the time it is mined the
-    // curve has passed the budget, so the Treasury's notice restarts it, which costs more gas.
+    // A deposit is estimated while the budget still covers the climb. By the time it is mined the
+    // climb has passed the budget, so the Treasury's notice moves the bid, which costs more gas.
     for (const withMargin of [false, true]) {
       await isolated(async () => {
-        // a base from which the curve needs five minutes to pass the budget
+        // a base from which the climb needs five minutes to pass the budget
         const base = after.budget - (after.budget * 1_000n * 300n) / (BPS * BigInt(DAY));
-        const configured = await timeOf(await openBid(owner, d.buybackEngine, collection, base, 20n * ETH, 1_000, 500));
+        const configured = await bidAtBase(owner, d.buybackEngine, collection, base, 20n * ETH, 1_000, 500);
         expect((await readFloorBid(client, d, collection)).curvePrice).toBeLessThan(after.budget);
-        const donation = { ...raw(d.treasury, treasuryAbi, "deposit", [collection], parseEther("0.01")), account: buyer };
+        const donation = { ...depositCall(d, collection, parseEther("0.01")), account: buyer };
         const estimate = await client.estimateContractGas(donation);
         await client.setNextBlockTimestamp({ timestamp: BigInt(configured + 600) });
         const hash = await client.writeContract({ ...donation, gas: withMargin ? gasLimitFor(estimate) : estimate });
@@ -665,24 +682,13 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
           expect(receipt.gasUsed).toBeGreaterThan(estimate);
           expect(bid).toMatchObject({ lastReset: configured + 600, budget: after.budget + parseEther("0.01") });
         } else {
-          // with the bare estimate the deposit fails, or goes through without the restart
-          expect(receipt.status === "reverted" || bid.lastReset === configured).toBe(true);
+          // With the bare estimate the deposit fails: the engine's notice does not fit. It never goes
+          // through with the notice left out, which would let the bid jump.
+          expect(receipt.status).toBe("reverted");
+          expect(bid).toMatchObject({ lastReset: configured, budget: after.budget });
         }
       });
     }
-
-    // The owner can make the engine pause between fills; the tab shows it and blocks the Sell button.
-    expect(after).toMatchObject({ fillCooldown: 0, nextFillAt: holdings[0].acquiredAt });
-    // At +10% a day a 5% step is regrown in 5/95 of ten days: a longer pause is refused.
-    expect(await revertOf(owner, raw(d.buybackEngine, buybackEngineAbi, "setFillCooldown", [collection, 45_474n]))).toMatchObject({ name: "CooldownTooLong", args: [45_473n] });
-    await send(owner, raw(d.buybackEngine, buybackEngineAbi, "setFillCooldown", [collection, 3_600n]));
-    const cooling = await readFloorBid(client, d, collection);
-    expect(cooling).toMatchObject({ fillCooldown: 3_600, nextFillAt: holdings[0].acquiredAt + 3_600, isFillable: false });
-    expect(bidState(cooling, soldAt + 1)).toBe("cooldown");
-    const paused = await revertOf(seller, sellCall(d, collection, 4n, 0n));
-    expect(paused.name).toBe("FillCooldown");
-    expect(paused.args).toEqual([BigInt(cooling.nextFillAt)]);
-    expect(paused.message).toMatch(/^The floor bid is pausing between fills; the next sale is possible from /);
   });
 
   it("licences: tiers, request with exact payment, one licence per tier in force", async () => {
@@ -1114,7 +1120,8 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(blocked.args).toEqual([BigInt(now + 30 * DAY)]);
     expect(await revertOf(buyer, buyCall(d, 1n, ETH))).toMatchObject({ name: "WrongStatus" });
 
-    const started = await timeOf(await send(owner, startAuctionCall(d, 1n)));
+    // It is announced a day ahead, so that nobody can start an auction and buy from it in one go.
+    const started = (await timeOf(await send(owner, startAuctionCall(d, 1n)))) + VAULT.AUCTION_NOTICE;
     state = await readHoldings(client, d);
     const holding = state.holdings[0];
     expect(holding.status).toBe(HoldingStatus.Auction);
@@ -1134,6 +1141,11 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     expect(auctionReachesReserveAt({ startPrice: ETH, endPrice: ETH, startTime: 50 }, DAY)).toBe(50);
     // A licence lapses once its holding goes to auction, and the holding is no longer listed.
     expect((await readLicensing(client, d, seller)).holdings).toEqual([]);
+    expect(await revertOf(buyer, buyCall(d, 1n, startPrice))).toMatchObject({ name: "TooEarly", args: [BigInt(started)], message: expect.stringMatching(/^Too early: possible from /) });
+    await warpTo(started - 1);
+    expect(await revertOf(buyer, buyCall(d, 1n, startPrice))).toMatchObject({ name: "TooEarly" });
+    await warpTo(started);
+    expect(await readAuctionPrice(client, d, 1n)).toBe(startPrice);
     expect(await revertOf(buyer, buyCall(d, 1n, ETH))).toMatchObject({
       name: "PriceNotMet",
       message: expect.stringMatching(/^The auction price is 18\.\d* ETH but only 1 ETH was sent\.$/),
@@ -1142,6 +1154,8 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     // --- the rules around an auction nobody buys (on a snapshot of its own: it moves the clock by months)
     await isolated(async () => {
       const auction = async (id: bigint) => (await readHoldings(client, d)).holdings.find((h) => h.id === id)!.auction!;
+      /** When an auction announced in this transaction opens. */
+      const opens = async (receipt: Awaited<ReturnType<typeof send>>) => (await timeOf(receipt)) + VAULT.AUCTION_NOTICE;
       // One second before the fourth halving completes the price is still above the reserve.
       await warpTo(started + 4 * DAY - 1);
       let a = await auction(1n);
@@ -1170,7 +1184,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       await client.simulateContract({ ...startAuctionCall(d, 1n), account: seller });
       await recordSales(3n * ETH, 4);
       expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: true, price: 3n * ETH });
-      let restarted = await timeOf(await send(seller, startAuctionCall(d, 1n)));
+      let restarted = await opens(await send(seller, startAuctionCall(d, 1n)));
       // The reserve follows the floor up: 3 ETH, opening at 48 ETH.
       expect(await auction(1n)).toEqual({ startPrice: 48n * ETH, endPrice: 3n * ETH, startTime: restarted, currentPrice: 48n * ETH, atReserve: false, ownerPriced: false });
 
@@ -1182,7 +1196,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
 
       // An exit auction: the owner chooses how far the price may fall, not where it opens, and only the
       // owner can restart it. It opens at 48 ETH like the last one and may fall to 36.
-      restarted = await timeOf(await send(owner, vault("startExitAuction", [1n, 36n * ETH])));
+      restarted = await opens(await send(owner, vault("startExitAuction", [1n, 36n * ETH])));
       expect(await auction(1n)).toEqual({ startPrice: 48n * ETH, endPrice: 36n * ETH, startTime: restarted, currentPrice: 48n * ETH, atReserve: false, ownerPriced: true });
       expect(await vaultRead("isOwnerPriced", 1n)).toBe(true);
       expect(auctionReachesReserveAt(await auction(1n), DAY)).toBe(restarted + DAY / 2); // 48 -> 36 is half of the first day's 24 drop
@@ -1203,7 +1217,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       // The owner restarts it at oracle prices, with a minimum reserve for the collection in force.
       await send(owner, vault("setMinReserve", [collection, 10n * ETH]));
       expect(await vaultRead("minReserveOf", collection)).toBe(10n * ETH);
-      restarted = await timeOf(await send(owner, startAuctionCall(d, 1n)));
+      restarted = await opens(await send(owner, startAuctionCall(d, 1n)));
       expect(await auction(1n)).toEqual({ startPrice: 160n * ETH, endPrice: 10n * ETH, startTime: restarted, currentPrice: 160n * ETH, atReserve: false, ownerPriced: false });
       await send(owner, vault("setMinReserve", [collection, 0n]));
 
@@ -1217,7 +1231,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       let vs = await readHoldings(client, d);
       expect(vs.draw).toEqual({ randomness: d.vaultRandomness, requestedAt: 0, pending: false, requestId: 0n, seedRequestedAt: 0, seedArrivedAt: 0 });
       // two held (#1 on auction, #2): 5% of that is nothing, so the cap is one a week
-      expect(vs.collections[collection.toLowerCase()]).toEqual({ median: undefined, samples: 0, lastSampleSlot: 0, allowance: 1, held: 2, window: { start: expect.any(Number), cap: 1, used: 1 } }); // the governance unlock counted
+      expect(vs.collections[collection.toLowerCase()]).toEqual({ playersShare: true, median: undefined, drawMedian: undefined, samples: 0, lastSampleSlot: 0, allowance: 1, held: 2, window: { start: expect.any(Number), cap: 1, used: 1 } }); // the governance unlock counted
       expect(unlockDrawState(vs.draw, second.acquiredAt)).toEqual({ live: false, inFlight: false, nextAt: 0 });
 
       // The ramps are the contract's, to the basis point.
@@ -1296,7 +1310,7 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
       await recordSales(parseEther("0.5"), 4);
       expect(await readFloor(client, d.salesFloorOracle, collection)).toMatchObject({ ok: true, price: parseEther("0.5") });
       expect(await revertOf(seller, startAuctionCall(d, 2n))).toMatchObject({ name: "GovernanceWindowOpen", args: [BigInt(unlockedAt + 30 * DAY)] });
-      restarted = await timeOf(await send(owner, startAuctionCall(d, 2n)));
+      restarted = await opens(await send(owner, startAuctionCall(d, 2n)));
       a = await auction(2n);
       expect(reserveOf2).toBeLessThan(2n * ETH);
       expect(a).toEqual({ startPrice: 32n * ETH, endPrice: reserveOf2, startTime: restarted, currentPrice: 32n * ETH, atReserve: false, ownerPriced: false });
@@ -1346,7 +1360,6 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     const vault = (functionName: string, args: readonly unknown[]) => raw(d.vault, vaultAbi, functionName, args);
     const raffle = (functionName: string, args: readonly unknown[]) => raw(d.vaultRaffle, vaultRaffleAbi, functionName, args);
     // Two prizes: the seller's token 4 and the owner's token 5, each sold into the bid and released.
-    await send(owner, raw(d.buybackEngine, buybackEngineAbi, "setFillCooldown", [collection, 0n]));
     await send(seller, approveCall(collection, d.buybackEngine, 4n));
     await send(seller, sellCall(d, collection, 4n, withSlippage((await readFloorBid(client, d, collection)).currentBid, 100n)));
     await send(owner, sellCall(d, collection, 5n, withSlippage((await readFloorBid(client, d, collection)).currentBid, 100n)));
@@ -1462,7 +1475,6 @@ describe.skipIf(!ready)("FloorGuard app against a seeded anvil", () => {
     await isolated(async () => {
       const vaultView = <T>(functionName: string, args: readonly unknown[]) => client.readContract({ address: d.vault, abi: vaultAbi, functionName, args } as never) as Promise<T>;
       expect(await vaultView<bigint>("playersShareBps", [])).toBe(2_000n);
-      await send(owner, raw(d.buybackEngine, buybackEngineAbi, "setFillCooldown", [collection, 0n]));
       // Sell the owner's tokens into the bid until a fifth purchase comes up.
       let players: bigint | undefined;
       for (const token of [6n, 7n, 8n, 9n, 10n]) {
